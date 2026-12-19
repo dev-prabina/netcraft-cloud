@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import type archiverType from 'archiver';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const archiver = require('archiver') as typeof archiverType;
+const archiver = require('archiver');
 import { PassThrough, Readable } from 'stream';
 import { prisma } from '@/lib/prisma';
 import { getSession } from '@/lib/auth';
