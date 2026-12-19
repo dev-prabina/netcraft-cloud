@@ -10,8 +10,8 @@ import { recordAudit } from '@/lib/audit';
 const createUserSchema = z.object({
   username: z.string().min(3).max(40).regex(/^[a-zA-Z0-9._-]+$/),
   password: z.string().min(8).max(128),
-  storageQuotaGb: z.number().min(1).max(10000).default(10),
-  maxFileSizeMb: z.number().min(1).max(10240).default(100),
+  storageQuotaGb: z.number().min(0).max(100000).default(0),
+  maxFileSizeMb: z.number().min(0).max(100000).default(0),
   allowedFileTypes: z.string().default('*'),
   expiresAt: z.string().optional().nullable(),
   cloudinary: z

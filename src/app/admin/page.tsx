@@ -96,8 +96,8 @@ export default function AdminDashboard() {
   const [showCreate, setShowCreate] = useState(false);
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [quotaGb, setQuotaGb] = useState(10);
-  const [maxFileMb, setMaxFileMb] = useState(100);
+  const [quotaGb, setQuotaGb] = useState(0);
+  const [maxFileMb, setMaxFileMb] = useState(0);
   const [allowedTypes, setAllowedTypes] = useState('*');
   const [cloudName, setCloudName] = useState('');
   const [apiKey, setApiKey] = useState('');
@@ -462,7 +462,8 @@ export default function AdminDashboard() {
                         {u.totpVerified ? 'Verified' : 'Pending'}
                       </td>
                       <td className="px-4 py-3 text-zinc-300">
-                        {formatBytes(u.usedBytes)} / {formatBytes(u.storageQuotaBytes)}
+                        {formatBytes(u.usedBytes)} /{' '}
+                        {u.storageQuotaBytes === 0 ? 'Unlimited' : formatBytes(u.storageQuotaBytes)}
                       </td>
                       <td className="px-4 py-3 text-zinc-400">
                         {u.fileCount} files Â· {u.accountCount} clouds
@@ -600,20 +601,20 @@ export default function AdminDashboard() {
 
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="mb-1 block text-zinc-400">Quota (GB)</label>
+                  <label className="mb-1 block text-zinc-400">Quota (GB, 0 = Unlimited)</label>
                   <input
                     type="number"
-                    min={1}
+                    min={0}
                     value={quotaGb}
                     onChange={(e) => setQuotaGb(Number(e.target.value))}
                     className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-white"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-zinc-400">Max File (MB)</label>
+                  <label className="mb-1 block text-zinc-400">Max File (MB, 0 = Unlimited)</label>
                   <input
                     type="number"
-                    min={1}
+                    min={0}
                     value={maxFileMb}
                     onChange={(e) => setMaxFileMb(Number(e.target.value))}
                     className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-white"

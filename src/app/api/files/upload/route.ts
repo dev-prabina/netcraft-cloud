@@ -24,29 +24,33 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 });
     }
 
-    // Enforce max file size
-    if (file.size > Number(session.maxFileSizeBytes)) {
+    // Enforce max file size (0 = unlimited)
+    const maxFileBytes = Number(session.maxFileSizeBytes);
+    if (maxFileBytes > 0 && file.size > maxFileBytes) {
       return NextResponse.json(
         {
           error: `File exceeds your maximum allowed file size (${Math.round(
-            Number(session.maxFileSizeBytes) / (1024 * 1024)
+            maxFileBytes / (1024 * 1024)
           )} MB)`,
         },
         { status: 413 }
       );
     }
 
-    // Enforce user storage quota
-    const usedAgg = await prisma.fileItem.aggregate({
-      where: { userId: session.id, isTrashed: false },
-      _sum: { sizeBytes: true },
-    });
-    const currentUsed = Number(usedAgg._sum.sizeBytes ?? 0);
-    if (currentUsed + file.size > Number(session.storageQuotaBytes)) {
-      return NextResponse.json(
-        { error: 'Storage quota exceeded. Free up space or contact administrator.' },
-        { status: 413 }
-      );
+    // Enforce user storage quota (0 = unlimited)
+    const quotaBytes = Number(session.storageQuotaBytes);
+    if (quotaBytes > 0) {
+      const usedAgg = await prisma.fileItem.aggregate({
+        where: { userId: session.id, isTrashed: false },
+        _sum: { sizeBytes: true },
+      });
+      const currentUsed = Number(usedAgg._sum.sizeBytes ?? 0);
+      if (currentUsed + file.size > quotaBytes) {
+        return NextResponse.json(
+          { error: 'Storage quota exceeded. Free up space or contact administrator.' },
+          { status: 413 }
+        );
+      }
     }
 
     // Enforce allowed file types

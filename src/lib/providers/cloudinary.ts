@@ -31,9 +31,9 @@ export class CloudinaryAdapter implements StorageProviderAdapter {
 
   private getClient() {
     cloudinary.config({
-      cloud_name: this.config.cloudName,
-      api_key: this.config.apiKey,
-      api_secret: this.config.apiSecret,
+      cloud_name: this.config.cloudName.trim(),
+      api_key: this.config.apiKey.trim(),
+      api_secret: this.config.apiSecret.trim(),
       secure: true,
     });
     return cloudinary;
@@ -44,14 +44,17 @@ export class CloudinaryAdapter implements StorageProviderAdapter {
       const client = this.getClient();
       const res = await client.api.ping();
       if (res.status === 'ok') {
-        return { ok: true, accountIdentifier: this.config.cloudName };
+        return { ok: true, accountIdentifier: this.config.cloudName.trim() };
       }
       return { ok: false, error: 'Unexpected ping response from Cloudinary' };
-    } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : 'Failed to connect to Cloudinary',
-      };
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null && 'error' in err
+            ? String((err as { error?: { message?: string } }).error?.message || 'Invalid Cloudinary credentials')
+            : 'Failed to connect to Cloudinary';
+      return { ok: false, error: msg };
     }
   }
 
