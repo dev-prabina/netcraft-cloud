@@ -135,6 +135,12 @@ export default function ExplorerPage() {
   const [transfers, setTransfers] = useState<TransferJob[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{
+    fileName: string;
+    percent: number;
+    elapsedSec: number;
+    etaSec: number | null;
+  } | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
 
   // Connect Account Modal
@@ -211,7 +217,6 @@ export default function ExplorerPage() {
   async function handleUpload(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     setUploading(true);
-    setStatusMsg(`Uploading ${fileList.length} file(s)...`);
     try {
       for (const file of Array.from(fileList)) {
         const fd = new FormData();
@@ -219,17 +224,45 @@ export default function ExplorerPage() {
         if (selectedAccountId) fd.append('storageAccountId', selectedAccountId);
         if (currentFolderId) fd.append('folderId', currentFolderId);
 
-        const res = await fetch('/api/files/upload', { method: 'POST', body: fd });
-        const data = await res.json();
-        if (!res.ok) {
-          setStatusMsg(`Error uploading ${file.name}: ${data.error}`);
-        }
+        const startedAt = Date.now();
+        setUploadProgress({ fileName: file.name, percent: 0, elapsedSec: 0, etaSec: null });
+
+        await new Promise<void>((resolve) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/api/files/upload');
+          xhr.upload.onprogress = (ev) => {
+            if (!ev.lengthComputable) return;
+            const percent = Math.round((ev.loaded / ev.total) * 100);
+            const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+            const speed = ev.loaded / elapsedSec;
+            const etaSec = speed > 0 ? Math.max(0, Math.round((ev.total - ev.loaded) / speed)) : null;
+            setUploadProgress({ fileName: file.name, percent, elapsedSec, etaSec });
+          };
+          xhr.onload = () => {
+            if (xhr.status < 200 || xhr.status >= 300) {
+              try {
+                const err = JSON.parse(xhr.responseText);
+                setStatusMsg(`Error uploading ${file.name}: ${err.error || xhr.status}`);
+              } catch {
+                setStatusMsg(`Error uploading ${file.name}`);
+              }
+            } else {
+              setStatusMsg(`Uploaded ${file.name}`);
+            }
+            resolve();
+          };
+          xhr.onerror = () => {
+            setStatusMsg(`Network error uploading ${file.name}`);
+            resolve();
+          };
+          xhr.send(fd);
+        });
       }
-      setStatusMsg('Upload complete');
       loadFiles();
       loadAccounts();
     } finally {
       setUploading(false);
+      setUploadProgress(null);
       setTimeout(() => setStatusMsg(''), 4000);
     }
   }
@@ -702,6 +735,26 @@ export default function ExplorerPage() {
           {/* File Explorer List / Grid */}
           {['all', 'recent', 'starred', 'trash'].includes(section) && (
             <>
+              {uploadProgress && (
+                <div className="mb-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-xs">
+                  <div className="flex items-center justify-between text-zinc-200">
+                    <span className="truncate font-medium">
+                      Uploading: {uploadProgress.fileName}
+                    </span>
+                    <span className="font-mono text-zinc-300">
+                      {uploadProgress.percent}% · {uploadProgress.elapsedSec}s elapsed
+                      {uploadProgress.etaSec !== null ? ` · ~${uploadProgress.etaSec}s left` : ''}
+                    </span>
+                  </div>
+                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      className="h-full rounded-full bg-white transition-all duration-200"
+                      style={{ width: `${uploadProgress.percent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="mb-3 flex items-center justify-between text-xs text-slate-400">
                 <span>
                   {folders.length} folders, {files.length} files (drag &amp; drop files anywhere to
@@ -788,7 +841,17 @@ export default function ExplorerPage() {
                           </td>
                           <td className="px-4 py-2.5 text-slate-500">—</td>
                           <td className="px-4 py-2.5 text-slate-500">—</td>
-                          <td className="px-4 py-2.5 text-right text-slate-500">Folder</td>
+                          <td className="px-4 py-2.5 text-right">
+                            <a
+                              href={`/api/folders/${folder.id}/download`}
+                              title="Download folder as .zip"
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              .zip
+                            </a>
+                          </td>
                         </tr>
                       ))}
                       {files.map((file) => (
