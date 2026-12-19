@@ -325,6 +325,9 @@ export default function ExplorerPage() {
         if (!finalCloudRes || !finalCloudRes.public_id) {
           throw new Error('Cloudinary did not return a valid asset identifier');
         }
+        if (totalChunks > 1 && finalCloudRes.done === false) {
+          throw new Error('Chunked upload incomplete: final chunk was not confirmed by Cloudinary');
+        }
 
         setUploadQueue((q) =>
           q.map((it) => (it.id === itemId ? { ...it, stage: 'VERIFYING', percent: 100 } : it))

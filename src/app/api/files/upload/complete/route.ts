@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { v2 as cloudinary } from 'cloudinary';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { getClientIp, getSession } from '@/lib/auth';
+import { decryptSecret } from '@/lib/crypto';
 import { recordAudit } from '@/lib/audit';
 import { assertDatabaseWriteAllowed } from '@/lib/db-guard';
 
@@ -52,6 +54,80 @@ export async function POST(req: NextRequest) {
 
   const ext = data.name.includes('.') ? data.name.split('.').pop()?.toLowerCase() || '' : '';
 
+  let verifiedPublicId = data.providerFileId;
+  let verifiedResourceType = data.resourceType;
+  let verifiedSizeBytes = data.sizeBytes;
+  let verifiedSecureUrl = data.secureUrl ?? null;
+  let verifiedChecksum = data.checksum ?? null;
+
+  if (account.provider === 'CLOUDINARY') {
+    const expectedPrefix = `netcraft-cloud/users/${session.id}/`;
+    if (!data.providerFileId.startsWith(expectedPrefix)) {
+      return NextResponse.json(
+        { error: 'Asset public_id does not match authenticated user folder' },
+        { status: 403 }
+      );
+    }
+
+    const config = JSON.parse(decryptSecret(account.encryptedConfig)) as {
+      cloudName: string;
+      apiKey: string;
+      apiSecret: string;
+    };
+
+    cloudinary.config({
+      cloud_name: config.cloudName.trim(),
+      api_key: config.apiKey.trim(),
+      api_secret: config.apiSecret.trim(),
+      secure: true,
+    });
+
+    try {
+      const resource = await cloudinary.api.resource(data.providerFileId, {
+        resource_type: data.resourceType as 'image' | 'video' | 'raw',
+      });
+      if (!resource || !resource.public_id) {
+        return NextResponse.json(
+          { error: 'Cloudinary asset verification failed: asset not found' },
+          { status: 400 }
+        );
+      }
+      verifiedPublicId = String(resource.public_id);
+      verifiedResourceType = String(resource.resource_type || data.resourceType);
+      verifiedSizeBytes = Number(resource.bytes ?? data.sizeBytes);
+      verifiedSecureUrl = resource.secure_url ? String(resource.secure_url) : verifiedSecureUrl;
+      verifiedChecksum = resource.etag ? String(resource.etag) : verifiedChecksum;
+    } catch {
+      return NextResponse.json(
+        { error: 'Could not verify uploaded asset with Cloudinary Admin API' },
+        { status: 400 }
+      );
+    }
+  }
+
+  // Idempotency check: prevent duplicate FileItem records on retry
+  const existing = await prisma.fileItem.findFirst({
+    where: {
+      userId: session.id,
+      storageAccountId: account.id,
+      providerFileId: verifiedPublicId,
+    },
+    include: {
+      storageAccount: { select: { id: true, name: true, provider: true } },
+    },
+  });
+
+  if (existing) {
+    return NextResponse.json({
+      ok: true,
+      stage: 'COMPLETED',
+      file: {
+        ...existing,
+        sizeBytes: Number(existing.sizeBytes),
+      },
+    });
+  }
+
   const created = await prisma.fileItem.create({
     data: {
       userId: session.id,
@@ -60,11 +136,11 @@ export async function POST(req: NextRequest) {
       name: data.name,
       extension: ext,
       mimeType: data.mimeType,
-      sizeBytes: BigInt(data.sizeBytes),
-      providerFileId: data.providerFileId,
-      resourceType: data.resourceType,
-      secureUrl: data.secureUrl ?? null,
-      checksum: data.checksum ?? null,
+      sizeBytes: BigInt(verifiedSizeBytes),
+      providerFileId: verifiedPublicId,
+      resourceType: verifiedResourceType,
+      secureUrl: verifiedSecureUrl,
+      checksum: verifiedChecksum,
     },
     include: {
       storageAccount: { select: { id: true, name: true, provider: true } },
