@@ -26,6 +26,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 });
     }
 
+    const opId = `upl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    // Verify folder ownership if folderId is specified
+    if (folderId) {
+      const ownedFolder = await prisma.folder.findFirst({
+        where: { id: folderId, userId: session.id, isTrashed: false },
+        select: { id: true },
+      });
+      if (!ownedFolder) {
+        return NextResponse.json(
+          { error: 'Target folder not found or access denied' },
+          { status: 403 }
+        );
+      }
+    }
+
     // Enforce max file size (0 = unlimited)
     const maxFileBytes = Number(session.maxFileSizeBytes);
     if (maxFileBytes > 0 && file.size > maxFileBytes) {
@@ -91,12 +107,37 @@ export async function POST(req: NextRequest) {
 
     const adapter = getProviderAdapter(account.provider as ProviderType, account.encryptedConfig);
     const folderPath = `netcraft-cloud/users/${session.id}`;
+    console.info(
+      JSON.stringify({
+        opId,
+        userId: session.id,
+        storageAccountId: account.id,
+        provider: account.provider,
+        sizeBytes: file.size,
+        stage: 'UPLOADING',
+      })
+    );
+
     const result = await adapter.uploadFile({
       buffer,
       filename: file.name,
       mimeType: file.type || 'application/octet-stream',
       folderPath,
     });
+
+    if (!result || !result.providerFileId) {
+      throw new Error('Storage provider did not return a valid file identifier');
+    }
+
+    console.info(
+      JSON.stringify({
+        opId,
+        userId: session.id,
+        storageAccountId: account.id,
+        provider: account.provider,
+        stage: 'SAVING_METADATA',
+      })
+    );
 
     const created = await prisma.fileItem.create({
       data: {
@@ -143,7 +184,18 @@ export async function POST(req: NextRequest) {
       ipAddress: await getClientIp(),
     });
 
+    console.info(
+      JSON.stringify({
+        opId,
+        userId: session.id,
+        fileId: created.id,
+        stage: 'COMPLETED',
+      })
+    );
+
     return NextResponse.json({
+      ok: true,
+      stage: 'COMPLETED',
       file: {
         ...created,
         sizeBytes: Number(created.sizeBytes),

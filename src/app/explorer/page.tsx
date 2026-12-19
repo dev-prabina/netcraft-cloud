@@ -135,12 +135,19 @@ export default function ExplorerPage() {
   const [transfers, setTransfers] = useState<TransferJob[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<{
-    fileName: string;
-    percent: number;
-    elapsedSec: number;
-    etaSec: number | null;
-  } | null>(null);
+  const [uploadQueue, setUploadQueue] = useState<
+    {
+      id: string;
+      file: File;
+      fileName: string;
+      sizeBytes: number;
+      stage: 'PREPARING' | 'UPLOADING' | 'VERIFYING' | 'COMPLETED' | 'FAILED';
+      percent: number;
+      elapsedSec: number;
+      etaSec: number | null;
+      error?: string;
+    }[]
+  >([]);
   const [statusMsg, setStatusMsg] = useState('');
 
   // Connect Account Modal
@@ -214,56 +221,105 @@ export default function ExplorerPage() {
     if (section === 'transfers') loadTransfers();
   }, [section, loadFiles, loadAnalytics, loadTransfers]);
 
+  async function uploadSingleItem(itemId: string, file: File) {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (selectedAccountId) fd.append('storageAccountId', selectedAccountId);
+    if (currentFolderId) fd.append('folderId', currentFolderId);
+
+    const startedAt = Date.now();
+    setUploadQueue((q) =>
+      q.map((it) =>
+        it.id === itemId
+          ? { ...it, stage: 'UPLOADING', percent: 0, elapsedSec: 0, etaSec: null, error: undefined }
+          : it
+      )
+    );
+
+    await new Promise<void>((resolve) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/files/upload');
+      xhr.upload.onprogress = (ev) => {
+        if (!ev.lengthComputable) return;
+        const percent = Math.round((ev.loaded / ev.total) * 100);
+        const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+        const speed = ev.loaded / elapsedSec;
+        const etaSec = speed > 0 ? Math.max(0, Math.round((ev.total - ev.loaded) / speed)) : null;
+        setUploadQueue((q) =>
+          q.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  stage: percent >= 100 ? 'VERIFYING' : 'UPLOADING',
+                  percent,
+                  elapsedSec,
+                  etaSec,
+                }
+              : it
+          )
+        );
+      };
+      xhr.onload = () => {
+        try {
+          const data = JSON.parse(xhr.responseText);
+          if (xhr.status >= 200 && xhr.status < 300 && data.ok && data.file) {
+            setUploadQueue((q) =>
+              q.map((it) => (it.id === itemId ? { ...it, stage: 'COMPLETED', percent: 100 } : it))
+            );
+            loadFiles();
+            loadAccounts();
+          } else {
+            setUploadQueue((q) =>
+              q.map((it) =>
+                it.id === itemId
+                  ? { ...it, stage: 'FAILED', error: data.error || `HTTP ${xhr.status}` }
+                  : it
+              )
+            );
+          }
+        } catch {
+          setUploadQueue((q) =>
+            q.map((it) =>
+              it.id === itemId ? { ...it, stage: 'FAILED', error: 'Invalid server response' } : it
+            )
+          );
+        }
+        resolve();
+      };
+      xhr.onerror = () => {
+        setUploadQueue((q) =>
+          q.map((it) =>
+            it.id === itemId
+              ? { ...it, stage: 'FAILED', error: 'Network error during upload' }
+              : it
+          )
+        );
+        resolve();
+      };
+      xhr.send(fd);
+    });
+  }
+
   async function handleUpload(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
+    const newItems = Array.from(fileList).map((file) => ({
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      file,
+      fileName: file.name,
+      sizeBytes: file.size,
+      stage: 'PREPARING' as const,
+      percent: 0,
+      elapsedSec: 0,
+      etaSec: null,
+    }));
+    setUploadQueue((q) => [...newItems, ...q]);
     setUploading(true);
     try {
-      for (const file of Array.from(fileList)) {
-        const fd = new FormData();
-        fd.append('file', file);
-        if (selectedAccountId) fd.append('storageAccountId', selectedAccountId);
-        if (currentFolderId) fd.append('folderId', currentFolderId);
-
-        const startedAt = Date.now();
-        setUploadProgress({ fileName: file.name, percent: 0, elapsedSec: 0, etaSec: null });
-
-        await new Promise<void>((resolve) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open('POST', '/api/files/upload');
-          xhr.upload.onprogress = (ev) => {
-            if (!ev.lengthComputable) return;
-            const percent = Math.round((ev.loaded / ev.total) * 100);
-            const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-            const speed = ev.loaded / elapsedSec;
-            const etaSec = speed > 0 ? Math.max(0, Math.round((ev.total - ev.loaded) / speed)) : null;
-            setUploadProgress({ fileName: file.name, percent, elapsedSec, etaSec });
-          };
-          xhr.onload = () => {
-            if (xhr.status < 200 || xhr.status >= 300) {
-              try {
-                const err = JSON.parse(xhr.responseText);
-                setStatusMsg(`Error uploading ${file.name}: ${err.error || xhr.status}`);
-              } catch {
-                setStatusMsg(`Error uploading ${file.name}`);
-              }
-            } else {
-              setStatusMsg(`Uploaded ${file.name}`);
-            }
-            resolve();
-          };
-          xhr.onerror = () => {
-            setStatusMsg(`Network error uploading ${file.name}`);
-            resolve();
-          };
-          xhr.send(fd);
-        });
+      for (const item of newItems) {
+        await uploadSingleItem(item.id, item.file);
       }
-      loadFiles();
-      loadAccounts();
     } finally {
       setUploading(false);
-      setUploadProgress(null);
-      setTimeout(() => setStatusMsg(''), 4000);
     }
   }
 
@@ -742,25 +798,77 @@ export default function ExplorerPage() {
           {/* File Explorer List / Grid */}
           {['all', 'recent', 'starred', 'trash'].includes(section) && (
             <>
-              {uploadProgress && (
-                <div className="mb-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-xs">
-                  <div className="flex items-center justify-between text-zinc-200">
-                    <span className="truncate font-medium">
-                      {uploadProgress.percent === 100
-                        ? `Saving ${uploadProgress.fileName} to cloud storage...`
-                        : `Uploading: ${uploadProgress.fileName}`}
+              {uploadQueue.length > 0 && (
+                <div className="mb-4 space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-xs">
+                  <div className="flex items-center justify-between text-zinc-400">
+                    <span className="font-medium text-zinc-200">
+                      Upload Queue ({uploadQueue.length})
                     </span>
-                    <span className="font-mono text-zinc-300">
-                      {uploadProgress.percent}% · {uploadProgress.elapsedSec}s elapsed
-                      {uploadProgress.etaSec !== null ? ` · ~${uploadProgress.etaSec}s left` : ''}
-                    </span>
+                    <button
+                      onClick={() =>
+                        setUploadQueue((q) => q.filter((it) => it.stage !== 'COMPLETED'))
+                      }
+                      className="text-[11px] text-zinc-400 hover:text-white"
+                    >
+                      Clear Completed
+                    </button>
                   </div>
-                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                  {uploadQueue.map((item) => (
                     <div
-                      className="h-full rounded-full bg-white transition-all duration-200"
-                      style={{ width: `${uploadProgress.percent}%` }}
-                    />
-                  </div>
+                      key={item.id}
+                      className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 p-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium text-zinc-200">{item.fileName}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {item.stage === 'COMPLETED' && (
+                            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
+                              Upload complete
+                            </span>
+                          )}
+                          {item.stage === 'VERIFYING' && (
+                            <span className="text-amber-300">
+                              Upload transferred — verifying storage...
+                            </span>
+                          )}
+                          {item.stage === 'UPLOADING' && (
+                            <span className="font-mono text-zinc-300">
+                              {item.percent}% · {item.elapsedSec}s
+                              {item.etaSec !== null ? ` · ~${item.etaSec}s left` : ''}
+                            </span>
+                          )}
+                          {item.stage === 'FAILED' && (
+                            <button
+                              onClick={() => uploadSingleItem(item.id, item.file)}
+                              className="rounded bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-950 hover:bg-zinc-200"
+                            >
+                              Retry
+                            </button>
+                          )}
+                          <button
+                            onClick={() =>
+                              setUploadQueue((q) => q.filter((it) => it.id !== item.id))
+                            }
+                            className="text-zinc-500 hover:text-white"
+                            title="Dismiss"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      {item.error && (
+                        <p className="mt-1 text-[11px] text-rose-400">{item.error}</p>
+                      )}
+                      {(item.stage === 'UPLOADING' || item.stage === 'VERIFYING') && (
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                          <div
+                            className="h-full rounded-full bg-white transition-all duration-200"
+                            style={{ width: `${item.percent}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
 
