@@ -5,6 +5,8 @@ import { getProviderAdapter, type ProviderType } from '@/lib/providers';
 import { recordAudit } from '@/lib/audit';
 import { assertDatabaseWriteAllowed } from '@/lib/db-guard';
 
+export const maxDuration = 60;
+
 export async function POST(req: NextRequest) {
   const session = await getSession();
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

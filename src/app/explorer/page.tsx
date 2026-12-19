@@ -746,7 +746,9 @@ export default function ExplorerPage() {
                 <div className="mb-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-xs">
                   <div className="flex items-center justify-between text-zinc-200">
                     <span className="truncate font-medium">
-                      Uploading: {uploadProgress.fileName}
+                      {uploadProgress.percent === 100
+                        ? `Saving ${uploadProgress.fileName} to cloud storage...`
+                        : `Uploading: ${uploadProgress.fileName}`}
                     </span>
                     <span className="font-mono text-zinc-300">
                       {uploadProgress.percent}% · {uploadProgress.elapsedSec}s elapsed
@@ -799,7 +801,7 @@ export default function ExplorerPage() {
                   {folders.map((folder) => (
                     <button
                       key={folder.id}
-                      onDoubleClick={() =>
+                      onClick={() =>
                         setFolderStack((s) => [...s, { id: folder.id, name: folder.name }])
                       }
                       className="flex flex-col items-center rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-center hover:border-sky-500/50 hover:bg-slate-900"
@@ -841,10 +843,10 @@ export default function ExplorerPage() {
                       {folders.map((folder) => (
                         <tr
                           key={folder.id}
-                          onDoubleClick={() =>
+                          onClick={() =>
                             setFolderStack((s) => [...s, { id: folder.id, name: folder.name }])
                           }
-                          className="cursor-pointer hover:bg-slate-800/40"
+                          className="cursor-pointer hover:bg-zinc-800/40"
                         >
                           <td className="flex items-center gap-2.5 px-4 py-2.5 font-medium text-white">
                             <Folder className="h-4 w-4 text-amber-400" />
