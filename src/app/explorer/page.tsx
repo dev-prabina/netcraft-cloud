@@ -117,8 +117,9 @@ export default function ExplorerPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [section, setSection] = useState<
-    'all' | 'recent' | 'starred' | 'trash' | 'accounts' | 'analytics' | 'transfers'
-  >('all');
+    'drives' | 'all' | 'recent' | 'starred' | 'trash' | 'accounts' | 'analytics' | 'transfers'
+  >('drives');
+  const [activeDriveId, setActiveDriveId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [sortBy, setSortBy] = useState<'name' | 'size' | 'date' | 'type'>('name');
   const [search, setSearch] = useState('');
@@ -183,10 +184,11 @@ export default function ExplorerPage() {
   }, [router, selectedAccountId]);
 
   const loadFiles = useCallback(async () => {
-    if (['accounts', 'analytics', 'transfers'].includes(section)) return;
+    if (['drives', 'accounts', 'analytics', 'transfers'].includes(section)) return;
     const params = new URLSearchParams({
       view: section,
       sortBy,
+      ...(activeDriveId ? { accountId: activeDriveId } : {}),
       ...(currentFolderId ? { folderId: currentFolderId } : {}),
       ...(search ? { q: search } : {}),
     });
@@ -196,7 +198,7 @@ export default function ExplorerPage() {
       setFolders(data.folders || []);
       setFiles(data.files || []);
     }
-  }, [section, sortBy, currentFolderId, search]);
+  }, [section, sortBy, activeDriveId, currentFolderId, search]);
 
   const loadAnalytics = useCallback(async () => {
     const res = await fetch('/api/storage/analytics');
@@ -640,9 +642,12 @@ export default function ExplorerPage() {
           <span className="text-sm font-semibold tracking-tight text-white">NetCraft Cloud</span>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3 text-xs">
+        <nav className="flex-1 space-y-1 overflow-y-auto p-3 text-xs">
+          <div className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+            Quick Access
+          </div>
           {[
-            { id: 'all', label: 'All Files', icon: Folder },
+            { id: 'drives', label: 'My Cloud Drives', icon: HardDrive },
             { id: 'recent', label: 'Recent', icon: Clock },
             { id: 'starred', label: 'Starred', icon: Star },
             { id: 'trash', label: 'Trash', icon: Trash2 },
@@ -651,12 +656,13 @@ export default function ExplorerPage() {
               key={item.id}
               onClick={() => {
                 setSection(item.id as typeof section);
-                if (item.id === 'all') setFolderStack([{ id: null, name: 'My Files' }]);
+                setActiveDriveId(null);
+                setFolderStack([{ id: null, name: 'My Files' }]);
               }}
               className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 font-medium transition ${
-                section === item.id
-                  ? 'bg-sky-500/15 text-sky-400'
-                  : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+                section === item.id && !activeDriveId
+                  ? 'bg-zinc-800 text-white'
+                  : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
               }`}
             >
               <item.icon className="h-4 w-4" />
@@ -664,8 +670,40 @@ export default function ExplorerPage() {
             </button>
           ))}
 
-          <div className="my-3 border-t border-slate-800 pt-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Multi-Cloud
+          <div className="my-3 border-t border-zinc-800 pt-3 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+            Devices &amp; Drives
+          </div>
+          {accounts.map((acc, idx) => {
+            const driveLetter = `${String.fromCharCode(67 + idx)}:`;
+            const isSelected = section === 'all' && activeDriveId === acc.id;
+            return (
+              <button
+                key={acc.id}
+                onClick={() => {
+                  setActiveDriveId(acc.id);
+                  setSelectedAccountId(acc.id);
+                  setSection('all');
+                  setFolderStack([{ id: null, name: `${driveLetter} ${acc.name}` }]);
+                }}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 font-medium transition ${
+                  isSelected
+                    ? 'bg-zinc-800 text-white'
+                    : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
+                }`}
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <HardDrive className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {driveLetter} {acc.name}
+                  </span>
+                </span>
+                <span className="text-[10px] text-zinc-500">{acc.provider === 'GOOGLE_DRIVE' ? 'GD' : acc.provider === 'CLOUDINARY' ? 'CLD' : acc.provider.slice(0, 3)}</span>
+              </button>
+            );
+          })}
+
+          <div className="my-3 border-t border-zinc-800 pt-3 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+            Management
           </div>
 
           {[
@@ -675,11 +713,14 @@ export default function ExplorerPage() {
           ].map((item) => (
             <button
               key={item.id}
-              onClick={() => setSection(item.id as typeof section)}
+              onClick={() => {
+                setActiveDriveId(null);
+                setSection(item.id as typeof section);
+              }}
               className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 font-medium transition ${
                 section === item.id
-                  ? 'bg-sky-500/15 text-sky-400'
-                  : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+                  ? 'bg-zinc-800 text-white'
+                  : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
               }`}
             >
               <item.icon className="h-4 w-4" />
@@ -816,6 +857,125 @@ export default function ExplorerPage() {
             handleUpload(e.dataTransfer.files);
           }}
         >
+          {/* Windows "This PC" My Cloud Drives View */}
+          {section === 'drives' && (
+            <div>
+              <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-semibold text-white">My Cloud Drives</h2>
+                  <p className="text-xs text-zinc-400">
+                    {accounts.length} connected drive{accounts.length === 1 ? '' : 's'} · Each
+                    drive is an independent storage environment
+                  </p>
+                </div>
+                <button
+                  onClick={() => {
+                    const label = prompt(
+                      'Enter a name for this Google Drive connection:',
+                      'Google Drive — Personal'
+                    );
+                    if (label?.trim()) {
+                      window.location.href = `/api/oauth/google/start?name=${encodeURIComponent(
+                        label.trim()
+                      )}`;
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-white px-3.5 py-2 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Cloud Drive (Google Drive)
+                </button>
+              </div>
+
+              <div className="mb-3 text-xs font-medium text-zinc-400">
+                Devices and Cloud Storage ({accounts.length})
+              </div>
+
+              {accounts.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-zinc-800 p-10 text-center text-xs text-zinc-500">
+                  No cloud drives connected yet. Contact your administrator or click &ldquo;Add
+                  Cloud Drive&rdquo; to connect Google Drive.
+                </div>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {accounts.map((acc, idx) => {
+                    const driveLetter = `${String.fromCharCode(67 + idx)}:`;
+                    const pct =
+                      acc.quotaTotalBytes && acc.quotaUsedBytes !== null
+                        ? Math.min(
+                            100,
+                            Math.round((acc.quotaUsedBytes / acc.quotaTotalBytes) * 100)
+                          )
+                        : null;
+                    const barColor =
+                      pct === null
+                        ? 'bg-zinc-600'
+                        : pct >= 95
+                          ? 'bg-rose-500'
+                          : pct >= 85
+                            ? 'bg-amber-500'
+                            : pct >= 70
+                              ? 'bg-yellow-500'
+                              : 'bg-white';
+
+                    return (
+                      <button
+                        key={acc.id}
+                        onClick={() => {
+                          setActiveDriveId(acc.id);
+                          setSelectedAccountId(acc.id);
+                          setSection('all');
+                          setFolderStack([{ id: null, name: `${driveLetter} ${acc.name}` }]);
+                        }}
+                        className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5 text-left transition hover:border-zinc-600 hover:bg-zinc-900"
+                      >
+                        <div className="flex items-start justify-between">
+                          <div className="flex items-center gap-2.5">
+                            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 font-mono text-xs font-bold text-white">
+                              {driveLetter}
+                            </div>
+                            <div>
+                              <h3 className="text-sm font-semibold text-white">{acc.name}</h3>
+                              <p className="text-[11px] text-zinc-400">
+                                {acc.provider} · {acc.accountIdentifier || acc.status}
+                              </p>
+                            </div>
+                          </div>
+                          {acc.isDefault && (
+                            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
+                              Default
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="mt-4">
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                            <div
+                              className={`h-full rounded-full ${barColor}`}
+                              style={{ width: `${pct ?? 0}%` }}
+                            />
+                          </div>
+                          <div className="mt-2 flex justify-between text-[11px] text-zinc-400">
+                            <span>
+                              {acc.quotaAvailableBytes !== null
+                                ? `${formatBytes(acc.quotaAvailableBytes)} free of ${formatBytes(
+                                    acc.quotaTotalBytes
+                                  )}`
+                                : acc.quotaUsedBytes !== null
+                                  ? `Used: ${formatBytes(acc.quotaUsedBytes)}`
+                                  : 'Storage capacity unavailable'}
+                            </span>
+                            {pct !== null && <span className="font-mono">{pct}%</span>}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Storage Accounts View */}
           {section === 'accounts' && (
             <div>
