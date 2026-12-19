@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getSession } from '@/lib/auth';
+import { getClientIp, getSession } from '@/lib/auth';
 import { getProviderAdapter, type ProviderType } from '@/lib/providers';
+import { recordAudit } from '@/lib/audit';
 
 export async function PATCH(
   req: NextRequest,
@@ -17,6 +18,23 @@ export async function PATCH(
   if (!account) return NextResponse.json({ error: 'Storage account not found' }, { status: 404 });
 
   const body = await req.json();
+
+  if (body.action === 'DISCONNECT') {
+    await prisma.storageAccount.update({
+      where: { id },
+      data: { status: 'DISCONNECTED', lastError: null },
+    });
+    await recordAudit({
+      userId: session.id,
+      actorId: session.id,
+      action: 'DRIVE_DISCONNECTED',
+      targetType: 'STORAGE_ACCOUNT',
+      targetId: id,
+      details: { provider: account.provider, name: account.name },
+      ipAddress: await getClientIp(),
+    });
+    return NextResponse.json({ ok: true });
+  }
 
   if (body.action === 'SYNC') {
     try {
@@ -90,5 +108,14 @@ export async function DELETE(
   if (!account) return NextResponse.json({ error: 'Storage account not found' }, { status: 404 });
 
   await prisma.storageAccount.delete({ where: { id } });
+  await recordAudit({
+    userId: session.id,
+    actorId: session.id,
+    action: 'DRIVE_REMOVED',
+    targetType: 'STORAGE_ACCOUNT',
+    targetId: id,
+    details: { provider: account.provider, name: account.name },
+    ipAddress: await getClientIp(),
+  });
   return NextResponse.json({ ok: true });
 }

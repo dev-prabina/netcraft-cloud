@@ -33,6 +33,7 @@ import {
   Plus,
   CheckCircle2,
   X,
+  MoreVertical,
 } from 'lucide-react';
 
 interface StorageAccount {
@@ -120,6 +121,7 @@ export default function ExplorerPage() {
     'drives' | 'all' | 'recent' | 'starred' | 'trash' | 'accounts' | 'analytics' | 'transfers'
   >('drives');
   const [activeDriveId, setActiveDriveId] = useState<string | null>(null);
+  const [driveMenuId, setDriveMenuId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [sortBy, setSortBy] = useState<'name' | 'size' | 'date' | 'type'>('name');
   const [search, setSearch] = useState('');
@@ -919,7 +921,7 @@ export default function ExplorerPage() {
                               : 'bg-white';
 
                     return (
-                      <button
+                      <div
                         key={acc.id}
                         onClick={() => {
                           setActiveDriveId(acc.id);
@@ -927,7 +929,7 @@ export default function ExplorerPage() {
                           setSection('all');
                           setFolderStack([{ id: null, name: `${driveLetter} ${acc.name}` }]);
                         }}
-                        className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5 text-left transition hover:border-zinc-600 hover:bg-zinc-900"
+                        className="relative cursor-pointer rounded-xl border border-zinc-800 bg-zinc-900/50 p-5 text-left transition hover:border-zinc-600 hover:bg-zinc-900"
                       >
                         <div className="flex items-start justify-between">
                           <div className="flex items-center gap-2.5">
@@ -941,12 +943,114 @@ export default function ExplorerPage() {
                               </p>
                             </div>
                           </div>
-                          {acc.isDefault && (
-                            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
-                              Default
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1.5">
+                            {acc.isDefault && (
+                              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
+                                Default
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDriveMenuId(driveMenuId === acc.id ? null : acc.id);
+                              }}
+                              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                              title="Drive options"
+                            >
+                              <MoreVertical className="h-4 w-4" />
+                            </button>
+                          </div>
                         </div>
+
+                        {driveMenuId === acc.id && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="absolute right-4 top-12 z-30 w-48 rounded-lg border border-zinc-800 bg-zinc-950 py-1 text-xs shadow-xl"
+                          >
+                            <button
+                              onClick={async () => {
+                                setDriveMenuId(null);
+                                const newName = prompt('Rename drive:', acc.name);
+                                if (newName?.trim()) {
+                                  await fetch(`/api/storage/accounts/${acc.id}`, {
+                                    method: 'PATCH',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ name: newName.trim() }),
+                                  });
+                                  loadAccounts();
+                                }
+                              }}
+                              className="block w-full px-3 py-1.5 text-left text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                            >
+                              Rename Drive
+                            </button>
+                            <button
+                              onClick={async () => {
+                                setDriveMenuId(null);
+                                await fetch(`/api/storage/accounts/${acc.id}`, {
+                                  method: 'PATCH',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ action: 'SYNC' }),
+                                });
+                                loadAccounts();
+                              }}
+                              className="block w-full px-3 py-1.5 text-left text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                            >
+                              Refresh Storage Info
+                            </button>
+                            {acc.status === 'DISCONNECTED' && acc.provider === 'GOOGLE_DRIVE' ? (
+                              <button
+                                onClick={() => {
+                                  setDriveMenuId(null);
+                                  window.location.href = `/api/oauth/google/start?name=${encodeURIComponent(acc.name)}`;
+                                }}
+                                className="block w-full px-3 py-1.5 text-left text-emerald-400 hover:bg-zinc-800"
+                              >
+                                Reconnect Google Drive
+                              </button>
+                            ) : (
+                              <button
+                                onClick={async () => {
+                                  setDriveMenuId(null);
+                                  if (
+                                    !confirm(
+                                      `Disconnect "${acc.name}"? NetCraft Cloud will stop accessing this account until it is reconnected. Your remote files will remain unchanged.`
+                                    )
+                                  )
+                                    return;
+                                  await fetch(`/api/storage/accounts/${acc.id}`, {
+                                    method: 'PATCH',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ action: 'DISCONNECT' }),
+                                  });
+                                  loadAccounts();
+                                }}
+                                className="block w-full px-3 py-1.5 text-left text-amber-400 hover:bg-zinc-800"
+                              >
+                                Disconnect Account
+                              </button>
+                            )}
+                            <button
+                              onClick={async () => {
+                                setDriveMenuId(null);
+                                if (
+                                  !confirm(
+                                    `Remove "${acc.name}" from NetCraft Cloud?\n\nYour files stored with the cloud provider will remain untouched. This only removes the storage connection from NetCraft Cloud.`
+                                  )
+                                )
+                                  return;
+                                await fetch(`/api/storage/accounts/${acc.id}`, {
+                                  method: 'DELETE',
+                                });
+                                loadAccounts();
+                              }}
+                              className="block w-full px-3 py-1.5 text-left text-rose-400 hover:bg-zinc-800"
+                            >
+                              Remove Drive
+                            </button>
+                          </div>
+                        )}
 
                         <div className="mt-4">
                           <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
@@ -968,7 +1072,7 @@ export default function ExplorerPage() {
                             {pct !== null && <span className="font-mono">{pct}%</span>}
                           </div>
                         </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
