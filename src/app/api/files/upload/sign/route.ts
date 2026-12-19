@@ -148,8 +148,15 @@ export async function POST(req: NextRequest) {
     );
 
     if (!initRes.ok) {
+      let driveErr = `HTTP ${initRes.status}`;
+      try {
+        const errJson = await initRes.json();
+        driveErr = errJson?.error?.message || driveErr;
+      } catch {
+        // ignore parse error
+      }
       return NextResponse.json(
-        { error: 'Google Drive rejected the upload session. Reconnect your Google Drive account.' },
+        { error: `Google Drive rejected the upload session (${driveErr}).` },
         { status: 400 }
       );
     }
