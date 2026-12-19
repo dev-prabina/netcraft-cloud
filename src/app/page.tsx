@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { HeroVideo } from '@/components/HeroVideo';
 import {
   Cloud,
   ShieldCheck,
@@ -54,15 +55,7 @@ export default function LandingPage() {
 
       {/* Centered Minimal Hero with Full-Bleed Background Video */}
       <section className="relative overflow-hidden">
-        <video
-          autoPlay
-          loop
-          muted
-          playsInline
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover"
-        >
-          <source src="/197435-904825206_medium.mp4" type="video/mp4" />
-        </video>
+        <HeroVideo />
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-zinc-950/60 via-zinc-950/50 to-zinc-950" />
 
         <div className="relative z-10 mx-auto max-w-4xl px-6 pb-20 pt-20 text-center md:pt-28">
