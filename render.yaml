@@ -2,7 +2,7 @@ services:
   - type: web
     name: netcraft-cloud
     runtime: node
-    region: oregon
+    region: singapore
     plan: free
     buildCommand: npm ci && npx prisma generate && npm run build
     startCommand: npm run start
