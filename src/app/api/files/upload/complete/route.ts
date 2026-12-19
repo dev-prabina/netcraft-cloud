@@ -102,6 +102,62 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  if (account.provider === 'GOOGLE_DRIVE') {
+    const oauthConfig = JSON.parse(decryptSecret(account.encryptedConfig)) as {
+      accessToken: string;
+      refreshToken?: string;
+      expiresAt?: number;
+    };
+
+    let accessToken = oauthConfig.accessToken;
+    if (
+      oauthConfig.expiresAt &&
+      Date.now() > oauthConfig.expiresAt - 60_000 &&
+      oauthConfig.refreshToken &&
+      process.env.GOOGLE_CLIENT_ID &&
+      process.env.GOOGLE_CLIENT_SECRET
+    ) {
+      const refreshRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: process.env.GOOGLE_CLIENT_ID,
+          client_secret: process.env.GOOGLE_CLIENT_SECRET,
+          refresh_token: oauthConfig.refreshToken,
+          grant_type: 'refresh_token',
+        }),
+      });
+      if (refreshRes.ok) {
+        const refreshed = await refreshRes.json();
+        accessToken = refreshed.access_token;
+      }
+    }
+
+    const driveRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+        data.providerFileId
+      )}?fields=id,name,size,mimeType,md5Checksum`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!driveRes.ok) {
+      return NextResponse.json(
+        { error: 'Could not verify uploaded file with Google Drive API' },
+        { status: 400 }
+      );
+    }
+    const driveFile = await driveRes.json();
+    if (!driveFile || !driveFile.id) {
+      return NextResponse.json(
+        { error: 'Google Drive verification failed: file not found' },
+        { status: 400 }
+      );
+    }
+    verifiedPublicId = String(driveFile.id);
+    verifiedResourceType = 'drive';
+    verifiedSizeBytes = Number(driveFile.size ?? data.sizeBytes);
+    verifiedChecksum = driveFile.md5Checksum ? String(driveFile.md5Checksum) : verifiedChecksum;
+  }
+
   // Idempotency check: prevent duplicate FileItem records on retry
   const existing = await prisma.fileItem.findFirst({
     where: {
