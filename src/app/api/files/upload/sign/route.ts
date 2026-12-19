@@ -100,6 +100,76 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  if (account.provider === 'GOOGLE_DRIVE') {
+    const oauthConfig = JSON.parse(decryptSecret(account.encryptedConfig)) as {
+      accessToken: string;
+      refreshToken?: string;
+      expiresAt?: number;
+    };
+
+    let accessToken = oauthConfig.accessToken;
+    if (
+      oauthConfig.expiresAt &&
+      Date.now() > oauthConfig.expiresAt - 60_000 &&
+      oauthConfig.refreshToken &&
+      process.env.GOOGLE_CLIENT_ID &&
+      process.env.GOOGLE_CLIENT_SECRET
+    ) {
+      const refreshRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: process.env.GOOGLE_CLIENT_ID,
+          client_secret: process.env.GOOGLE_CLIENT_SECRET,
+          refresh_token: oauthConfig.refreshToken,
+          grant_type: 'refresh_token',
+        }),
+      });
+      if (refreshRes.ok) {
+        const refreshed = await refreshRes.json();
+        accessToken = refreshed.access_token;
+      }
+    }
+
+    const origin = process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin;
+    const initRes = await fetch(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,md5Checksum',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': mimeType,
+          'X-Upload-Content-Length': String(sizeBytes),
+          Origin: origin,
+        },
+        body: JSON.stringify({ name: filename, mimeType }),
+      }
+    );
+
+    if (!initRes.ok) {
+      return NextResponse.json(
+        { error: 'Google Drive rejected the upload session. Reconnect your Google Drive account.' },
+        { status: 400 }
+      );
+    }
+
+    const uploadUrl = initRes.headers.get('location');
+    if (!uploadUrl) {
+      return NextResponse.json(
+        { error: 'Google Drive did not return a resumable upload session URL.' },
+        { status: 500 }
+      );
+    }
+
+    return NextResponse.json({
+      directUpload: true,
+      provider: 'GOOGLE_DRIVE',
+      storageAccountId: account.id,
+      uploadUrl,
+    });
+  }
+
   if (account.provider !== 'CLOUDINARY') {
     return NextResponse.json({
       directUpload: false,

@@ -361,6 +361,97 @@ export default function ExplorerPage() {
         return;
       }
 
+      if (signData.directUpload && signData.provider === 'GOOGLE_DRIVE') {
+        const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MiB (multiple of 256 KiB as required by Google Drive)
+        const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+        let finalDriveRes: Record<string, unknown> | null = null;
+
+        for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+          const start = chunkIdx * CHUNK_SIZE;
+          const end = Math.min(start + CHUNK_SIZE, file.size);
+          const chunk = totalChunks > 1 ? file.slice(start, end) : file;
+
+          finalDriveRes = await new Promise<Record<string, unknown>>((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('PUT', signData.uploadUrl);
+            xhr.setRequestHeader('Content-Range', `bytes ${start}-${end - 1}/${file.size}`);
+
+            xhr.upload.onprogress = (ev) => {
+              if (!ev.lengthComputable) return;
+              const uploadedTotal = start + ev.loaded;
+              const percent = Math.min(100, Math.round((uploadedTotal / file.size) * 100));
+              const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+              const speed = uploadedTotal / elapsedSec;
+              const etaSec =
+                speed > 0 ? Math.max(0, Math.round((file.size - uploadedTotal) / speed)) : null;
+              setUploadQueue((q) =>
+                q.map((it) =>
+                  it.id === itemId
+                    ? {
+                        ...it,
+                        stage: percent >= 100 && chunkIdx === totalChunks - 1 ? 'VERIFYING' : 'UPLOADING',
+                        percent,
+                        elapsedSec,
+                        etaSec,
+                      }
+                    : it
+                )
+              );
+            };
+
+            xhr.onload = () => {
+              // Google Drive returns 308 Resume Incomplete for intermediate chunks, 200/201 for final chunk
+              if (xhr.status === 308) {
+                resolve({ incomplete: true });
+                return;
+              }
+              if (xhr.status >= 200 && xhr.status < 300) {
+                try {
+                  resolve(JSON.parse(xhr.responseText));
+                } catch {
+                  reject(new Error('Invalid Google Drive response'));
+                }
+              } else {
+                reject(new Error(`Google Drive upload failed (${xhr.status})`));
+              }
+            };
+            xhr.onerror = () => reject(new Error('Network error during Google Drive upload'));
+            xhr.send(chunk);
+          });
+        }
+
+        if (!finalDriveRes || !finalDriveRes.id) {
+          throw new Error('Google Drive did not return a valid file ID');
+        }
+
+        const completeRes = await fetch('/api/files/upload/complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            storageAccountId: signData.storageAccountId,
+            folderId: currentFolderId,
+            name: file.name,
+            mimeType: file.type || 'application/octet-stream',
+            sizeBytes: Number(finalDriveRes.size || file.size),
+            providerFileId: String(finalDriveRes.id),
+            resourceType: 'drive',
+            secureUrl: null,
+            checksum: finalDriveRes.md5Checksum ? String(finalDriveRes.md5Checksum) : null,
+          }),
+        });
+        const completeData = await completeRes.json();
+        if (!completeRes.ok || !completeData.ok) {
+          throw new Error(completeData.error || 'Failed to save Google Drive file metadata');
+        }
+
+        setUploadQueue((q) =>
+          q.map((it) => (it.id === itemId ? { ...it, stage: 'COMPLETED', percent: 100 } : it))
+        );
+        loadFiles();
+        loadAccounts();
+        return;
+      }
+
       // Fallback for non-Cloudinary providers (Google Drive, Dropbox, OneDrive)
       const fd = new FormData();
       fd.append('file', file);
@@ -732,9 +823,21 @@ export default function ExplorerPage() {
                 <div>
                   <h2 className="text-lg font-semibold text-white">Assigned Storage Accounts</h2>
                   <p className="text-xs text-zinc-400">
-                    Cloud storage accounts provisioned and managed by your administrator.
+                    Cloud storage accounts provisioned by your administrator or connected via OAuth.
                   </p>
                 </div>
+                <button
+                  onClick={() => {
+                    const label = prompt('Enter a name for this Google Drive connection:', 'Google Drive — Personal');
+                    if (label?.trim()) {
+                      window.location.href = `/api/oauth/google/start?name=${encodeURIComponent(label.trim())}`;
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-white px-3.5 py-2 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Connect Google Drive
+                </button>
               </div>
 
               <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
