@@ -305,6 +305,13 @@ export default function ExplorerPage() {
     loadAccounts();
   }
 
+  async function handleDeleteFolder(id: string, name: string) {
+    if (!confirm(`Permanently delete folder "${name}" and all files inside it?`)) return;
+    await fetch(`/api/folders/${id}`, { method: 'DELETE' });
+    loadFiles();
+    loadAccounts();
+  }
+
   async function handleConnectAccount(e: React.FormEvent) {
     e.preventDefault();
     setConnError('');
@@ -755,11 +762,18 @@ export default function ExplorerPage() {
                 </div>
               )}
 
-              <div className="mb-3 flex items-center justify-between text-xs text-slate-400">
-                <span>
-                  {folders.length} folders, {files.length} files (drag &amp; drop files anywhere to
-                  upload)
-                </span>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+                <div>
+                  <span>
+                    {folders.length} folders, {files.length} files (drag &amp; drop files anywhere to
+                    upload)
+                  </span>
+                  <p className="mt-0.5 text-[11px] text-zinc-500">
+                    Supported: Firmware (.bin, .img, .iso), Android (.apk), Archives (.zip, .rar, .7z),
+                    Scripts/Code (.sh, .py, .ts, .js, .json), Documents (.pdf, .docx, .xlsx), Media
+                    (.png, .jpg, .mp4, .mp3, .wav)
+                  </p>
+                </div>
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
@@ -842,15 +856,27 @@ export default function ExplorerPage() {
                           <td className="px-4 py-2.5 text-slate-500">—</td>
                           <td className="px-4 py-2.5 text-slate-500">—</td>
                           <td className="px-4 py-2.5 text-right">
-                            <a
-                              href={`/api/folders/${folder.id}/download`}
-                              title="Download folder as .zip"
-                              onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              .zip
-                            </a>
+                            <div className="flex justify-end gap-1">
+                              <a
+                                href={`/api/folders/${folder.id}/download`}
+                                title="Download folder as .zip"
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                .zip
+                              </a>
+                              <button
+                                title="Delete Folder"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteFolder(folder.id, folder.name);
+                                }}
+                                className="rounded p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-rose-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
