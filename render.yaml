@@ -4,7 +4,7 @@ services:
     runtime: node
     region: singapore
     plan: free
-    buildCommand: npm ci && npx prisma generate && node -e "require.resolve('@tailwindcss/turbopack')" && npm run build
+    buildCommand: npm ci --include=dev && node -e "require.resolve('@tailwindcss/turbopack')" && npx prisma generate && npm run build
     startCommand: npm run start
     healthCheckPath: /api/health
     envVars:
