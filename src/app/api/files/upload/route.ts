@@ -149,11 +149,16 @@ export async function POST(req: NextRequest) {
         sizeBytes: Number(created.sizeBytes),
       },
     });
-  } catch (err) {
+  } catch (err: unknown) {
     console.error('Upload error:', err);
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Upload failed' },
-      { status: 500 }
-    );
+    const msg =
+      err instanceof Error
+        ? err.message
+        : typeof err === 'object' && err !== null && 'error' in err
+          ? String((err as { error?: { message?: string } }).error?.message || 'Upload failed')
+          : typeof err === 'object' && err !== null && 'message' in err
+            ? String((err as { message?: string }).message)
+            : 'Upload failed';
+    return NextResponse.json({ error: msg }, { status: 500 });
   }
 }
