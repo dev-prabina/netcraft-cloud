@@ -3,10 +3,11 @@ import { prisma } from '@/lib/prisma';
 
 export async function GET() {
   try {
-    await prisma.$queryRaw`SELECT 1`;
+    await prisma.$runCommandRaw({ ping: 1 });
     return NextResponse.json({
       status: 'ok',
       database: 'connected',
+      provider: 'mongodb',
       timestamp: new Date().toISOString(),
     });
   } catch {
@@ -14,6 +15,7 @@ export async function GET() {
       {
         status: 'error',
         database: 'disconnected',
+        provider: 'mongodb',
         timestamp: new Date().toISOString(),
       },
       { status: 503 }

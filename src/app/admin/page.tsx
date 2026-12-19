@@ -58,6 +58,21 @@ interface AuditItem {
   user: { username: string } | null;
 }
 
+interface DbHealth {
+  connected: boolean;
+  logicalSizeMib: number | null;
+  remainingBudgetMib: number | null;
+  percentUsed: number | null;
+  collections: number | null;
+  indexes: number | null;
+  objects: number | null;
+  protectionMode: string;
+  estimatedIncomingBytes: number;
+  estimatedOutgoingBytes: number;
+  estimatedOpsPerSec: number;
+  checkedAt: string;
+}
+
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
   const k = 1024;
@@ -68,8 +83,9 @@ function formatBytes(bytes: number): string {
 
 export default function AdminDashboard() {
   const router = useRouter();
-  const [tab, setTab] = useState<'users' | 'audit'>('users');
+  const [tab, setTab] = useState<'users' | 'audit' | 'db'>('users');
   const [overview, setOverview] = useState<OverviewData | null>(null);
+  const [dbHealth, setDbHealth] = useState<DbHealth | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditItem[]>([]);
   const [search, setSearch] = useState('');
@@ -110,12 +126,14 @@ export default function AdminDashboard() {
         return;
       }
 
-      const [ovRes, usersRes, auditRes] = await Promise.all([
+      const [ovRes, usersRes, auditRes, dbRes] = await Promise.all([
         fetch('/api/admin/overview'),
         fetch(`/api/admin/users?q=${encodeURIComponent(search)}&status=${statusFilter}`),
         fetch(`/api/admin/audit?q=${encodeURIComponent(search)}&limit=30`),
+        fetch('/api/admin/db-health'),
       ]);
       if (ovRes.ok) setOverview(await ovRes.json());
+      if (dbRes.ok) setDbHealth(await dbRes.json());
       if (usersRes.ok) {
         const uData = await usersRes.json();
         setUsers(uData.users || []);
@@ -323,6 +341,15 @@ export default function AdminDashboard() {
               <Activity className="h-3.5 w-3.5" />
               Audit Logs
             </button>
+            <button
+              onClick={() => setTab('db')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-4 py-1.5 text-xs font-medium transition ${
+                tab === 'db' ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <HardDrive className="h-3.5 w-3.5" />
+              MongoDB M0
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -363,7 +390,39 @@ export default function AdminDashboard() {
         </div>
 
         {/* Users Table */}
-        {tab === 'users' ? (
+        {tab === 'db' ? (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-5">
+              <div className="text-xs text-zinc-400">Connection &amp; Protection Mode</div>
+              <div className="mt-2 text-lg font-semibold text-white">
+                {dbHealth?.connected ? 'Connected (MongoDB)' : 'Disconnected'}
+              </div>
+              <div className="mt-1 text-xs text-zinc-400">
+                Mode: <span className="font-mono text-white">{dbHealth?.protectionMode || 'UNAVAILABLE'}</span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-5">
+              <div className="text-xs text-zinc-400">Logical Size (M0 Limit: 512 MiB)</div>
+              <div className="mt-2 text-lg font-semibold text-white">
+                {dbHealth?.logicalSizeMib !== null && dbHealth?.logicalSizeMib !== undefined
+                  ? `${dbHealth.logicalSizeMib} MiB (${dbHealth.percentUsed}%)`
+                  : 'Unavailable'}
+              </div>
+              <div className="mt-1 text-xs text-zinc-400">
+                Remaining: {dbHealth?.remainingBudgetMib ?? '—'} MiB
+              </div>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-5">
+              <div className="text-xs text-zinc-400">Collections &amp; Indexes</div>
+              <div className="mt-2 text-lg font-semibold text-white">
+                {dbHealth?.collections ?? '—'} collections · {dbHealth?.indexes ?? '—'} indexes
+              </div>
+              <div className="mt-1 text-xs text-zinc-400">
+                Est. Ops/s: {dbHealth?.estimatedOpsPerSec ?? 0} / 50 target
+              </div>
+            </div>
+          </div>
+        ) : tab === 'users' ? (
           <div className="overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-900/40">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-zinc-800 bg-zinc-900 text-zinc-400">

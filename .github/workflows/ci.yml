@@ -29,6 +29,6 @@ jobs:
       - name: Build
         run: npm run build
         env:
-          DATABASE_URL: "file:./dev.db"
+          DATABASE_URL: "mongodb://localhost:27017/netcraft_cloud"
           SESSION_SECRET: "ci-placeholder-session-secret-32-chars-min"
           ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

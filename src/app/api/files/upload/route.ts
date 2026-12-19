@@ -3,12 +3,18 @@ import { prisma } from '@/lib/prisma';
 import { getClientIp, getSession } from '@/lib/auth';
 import { getProviderAdapter, type ProviderType } from '@/lib/providers';
 import { recordAudit } from '@/lib/audit';
+import { assertDatabaseWriteAllowed } from '@/lib/db-guard';
 
 export async function POST(req: NextRequest) {
   const session = await getSession();
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   try {
+    const dbCheck = await assertDatabaseWriteAllowed(false);
+    if (!dbCheck.allowed) {
+      return NextResponse.json({ error: dbCheck.reason }, { status: 507 });
+    }
+
     const formData = await req.formData();
     const file = formData.get('file') as File | null;
     const storageAccountId = formData.get('storageAccountId') as string | null;

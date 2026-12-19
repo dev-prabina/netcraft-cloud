@@ -1,39 +1,25 @@
-# Deploying NetCraft Cloud on Render
+# Deploying NetCraft Cloud on Render with MongoDB Atlas (M0 Free Tier)
 
-## 1. Prerequisites
+## 1. MongoDB Atlas M0 Setup
 
-- A GitHub repository containing this codebase.
-- A Render account connected to your GitHub account.
-- For Render PostgreSQL, update `provider = "postgresql"` in `prisma/schema.prisma` before deploying.
+1. Create a **MongoDB Atlas** account and a dedicated **M0 Free** cluster (`512 MB` storage, `10 GB` rolling 7-day transfer, `500` connections, `100` ops/sec).
+2. Create a restricted database user with `readWrite` permissions on the `netcraft_cloud` database.
+3. Configure Network Access in Atlas for your Render service's outbound IPs (avoid `0.0.0.0/0` in production unless strictly required).
+4. Copy the connection string and append pooling parameters:
+   `?retryWrites=true&w=majority&maxPoolSize=5&minPoolSize=0`
 
-## 2. Blueprint Deployment (`render.yaml`)
+## 2. Render Blueprint Deployment (`render.yaml`)
 
-1. In the Render Dashboard, click **New +** → **Blueprint**.
-2. Select your NetCraft Cloud GitHub repository.
-3. Render will detect `render.yaml` and provision:
-   - Web Service: `netcraft-cloud`
-   - PostgreSQL Database: `netcraft-cloud-db`
+1. In the Render Dashboard, click **New +** → **Blueprint** and select your GitHub repository.
+2. Render will provision the `netcraft-cloud` Node.js web service (no PostgreSQL service).
+3. Set the following `sync: false` environment variables in Render:
+   - `DATABASE_URL`: Your MongoDB Atlas connection string.
+   - `ENCRYPTION_KEY`: 64-character hex string (32 bytes).
+   - `BOOTSTRAP_ADMIN_USERNAME` & `BOOTSTRAP_ADMIN_PASSWORD`: Initial administrator credentials.
+   - `NEXT_PUBLIC_APP_URL`: Your Render service URL.
 
-## 3. Required Environment Variables
+## 3. Initialize Schema & Verify
 
-Set the following `sync: false` variables in the Render Dashboard:
-
-- `ENCRYPTION_KEY`: 64-character hex string (32 bytes).
-- `BOOTSTRAP_ADMIN_USERNAME`: Initial administrator username.
-- `BOOTSTRAP_ADMIN_PASSWORD`: Initial administrator password.
-- `NEXT_PUBLIC_APP_URL`: Your Render service URL (e.g. `https://netcraft-cloud.onrender.com`).
-
-Optional OAuth variables:
-- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
-- `DROPBOX_CLIENT_ID`, `DROPBOX_CLIENT_SECRET`
-- `ONEDRIVE_CLIENT_ID`, `ONEDRIVE_CLIENT_SECRET`
-
-## 4. Database Migrations & Verification
-
-1. After the first deploy, run `npx prisma db push` in the Render Shell (or include it in your build/release command) to sync the PostgreSQL schema.
-2. Verify `/api/health` returns `{"status":"ok","database":"connected"}`.
-3. Sign in at `/admin/login` using your configured `BOOTSTRAP_ADMIN_USERNAME` and `BOOTSTRAP_ADMIN_PASSWORD`.
-
-## 5. Hosting Notes
-
-- Render's free tier spins down after inactivity and does not provide persistent local container storage; all file metadata lives in PostgreSQL and all binary files live in Cloudinary / connected cloud providers.
+1. Run `npx prisma db push` in the Render Shell to create collections and indexes.
+2. Verify `/api/health` returns `{"status":"ok","database":"connected","provider":"mongodb"}`.
+3. Sign in at `/admin/login` and monitor the **MongoDB M0** tab in the Admin Dashboard (300 MiB warning, 350 MiB high, 375 MiB restricted, 400 MiB growth-protection mode).

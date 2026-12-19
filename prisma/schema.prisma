@@ -3,12 +3,12 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "mongodb"
   url      = env("DATABASE_URL")
 }
 
 model User {
-  id                 String    @id @default(cuid())
+  id                 String    @id @default(auto()) @map("_id") @db.ObjectId
   username           String    @unique
   passwordHash       String
   role               String    @default("USER") // ADMIN | USER
@@ -35,8 +35,8 @@ model User {
 }
 
 model Session {
-  id        String    @id @default(cuid())
-  userId    String
+  id        String    @id @default(auto()) @map("_id") @db.ObjectId
+  userId    String    @db.ObjectId
   tokenHash String    @unique
   role      String
   ipAddress String?
@@ -48,11 +48,12 @@ model Session {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([expiresAt])
 }
 
 model StorageAccount {
-  id                  String    @id @default(cuid())
-  userId              String
+  id                  String    @id @default(auto()) @map("_id") @db.ObjectId
+  userId              String    @db.ObjectId
   provider            String    // CLOUDINARY | GOOGLE_DRIVE | DROPBOX | ONEDRIVE
   name                String
   accountIdentifier   String?
@@ -75,10 +76,10 @@ model StorageAccount {
 }
 
 model Folder {
-  id               String    @id @default(cuid())
-  userId           String
-  storageAccountId String
-  parentId         String?
+  id               String    @id @default(auto()) @map("_id") @db.ObjectId
+  userId           String    @db.ObjectId
+  storageAccountId String    @db.ObjectId
+  parentId         String?   @db.ObjectId
   name             String
   providerFolderId String?
   isTrashed        Boolean   @default(false)
@@ -88,7 +89,7 @@ model Folder {
 
   user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   storageAccount StorageAccount @relation(fields: [storageAccountId], references: [id], onDelete: Cascade)
-  parent         Folder?        @relation("FolderHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  parent         Folder?        @relation("FolderHierarchy", fields: [parentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   children       Folder[]       @relation("FolderHierarchy")
   files          FileItem[]
 
@@ -97,10 +98,10 @@ model Folder {
 }
 
 model FileItem {
-  id                String    @id @default(cuid())
-  userId            String
-  storageAccountId  String
-  folderId          String?
+  id                String    @id @default(auto()) @map("_id") @db.ObjectId
+  userId            String    @db.ObjectId
+  storageAccountId  String    @db.ObjectId
+  folderId          String?   @db.ObjectId
   name              String
   extension         String    @default("")
   mimeType          String    @default("application/octet-stream")
@@ -129,11 +130,11 @@ model FileItem {
 }
 
 model TransferJob {
-  id               String   @id @default(cuid())
-  userId           String
-  sourceAccountId  String
-  targetAccountId  String
-  sourceFileId     String
+  id               String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId           String   @db.ObjectId
+  sourceAccountId  String   @db.ObjectId
+  targetAccountId  String   @db.ObjectId
+  sourceFileId     String   @db.ObjectId
   fileName         String
   totalBytes       BigInt   @default(0)
   transferredBytes BigInt   @default(0)
@@ -148,9 +149,9 @@ model TransferJob {
 }
 
 model AuditLog {
-  id         String   @id @default(cuid())
-  userId     String?
-  actorId    String?
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId     String?  @db.ObjectId
+  actorId    String?  @db.ObjectId
   action     String
   targetType String?
   targetId   String?
