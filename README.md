@@ -1,36 +1,51 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# NetCraft Cloud
 
-## Getting Started
+A unified multi-cloud file management platform.
 
-First, run the development server:
+## Overview
+
+NetCraft Cloud unifies **Cloudinary**, **Google Drive**, **Dropbox**, and **Microsoft OneDrive** behind a secure, Windows-like graphical file explorer. Built for firmware images, archives, media, and everyday files with administrator-controlled user provisioning, 2FAS-compatible TOTP authentication, and AES-256-GCM encrypted credential storage.
+
+## Key Features
+
+- **Administrator-Controlled Accounts:** Fixed administrator identity with full user lifecycle management (create, suspend, reactivate, delete, reset password, reset 2FA, revoke sessions). No public self-signup.
+- **2FAS Authenticator TOTP:** Unique per-user TOTP secrets, QR provisioning, and replay protection.
+- **Multi-Cloud Provider Adapters:** Cloudinary (`image`, `video`, `raw` binary uploads), Google Drive, Dropbox, and OneDrive.
+- **Windows-Like File Explorer:** Nested folders, grid/list views, sorting, unified search, starring, share links, trash/restore, and drag-and-drop uploads.
+- **Live Storage Analytics & Cross-Provider Transfers:** Real-time provider-reported quotas, file-type distribution, and cloud-to-cloud file transfers.
+
+## Technology Stack
+
+- **Framework:** Next.js 16 (App Router, TypeScript)
+- **Styling:** Tailwind CSS, Lucide Icons
+- **Database & ORM:** Prisma ORM (SQLite for local dev, PostgreSQL for production)
+- **Authentication & Crypto:** Argon2id (`argon2`), `jose` (HTTP-only JWT sessions), `otplib` + `qrcode`, Node `crypto` (AES-256-GCM)
+- **Cloud SDKs:** Official `cloudinary` v2 SDK + official REST APIs for Google Drive, Dropbox, and OneDrive
+
+## Local Development
 
 ```bash
+npm install
+cp .env.example .env
+npx prisma db push
+npx prisma generate
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open `http://localhost:3000`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Environment Configuration
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+See [`.env.example`](.env.example) for all required and optional environment variables. Never commit `.env` or real credentials.
 
-## Learn More
+## Deployment on Render
 
-To learn more about Next.js, take a look at the following resources:
+See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for step-by-step Render Blueprint deployment instructions using [`render.yaml`](render.yaml).
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Security
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+See [`SECURITY.md`](SECURITY.md) for credential encryption, session security, and vulnerability reporting.
 
-## Deploy on Vercel
+## License
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+MIT License — see [`LICENSE`](LICENSE).

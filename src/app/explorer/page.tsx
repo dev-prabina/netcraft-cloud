@@ -1,0 +1,1021 @@
+'use client';
+
+import { useEffect, useState, useCallback, useRef } from 'react';
+import { useRouter } from 'next/navigation';
+import {
+  Cloud,
+  Folder,
+  File,
+  FileImage,
+  FileVideo,
+  FileAudio,
+  FileArchive,
+  FileCode,
+  FileText,
+  Star,
+  Trash2,
+  Clock,
+  HardDrive,
+  BarChart3,
+  ArrowRightLeft,
+  UploadCloud,
+  FolderPlus,
+  Search,
+  LayoutGrid,
+  List,
+  Download,
+  RefreshCw,
+  LogOut,
+  ChevronRight,
+  ArrowUp,
+  Share2,
+  RotateCcw,
+  Plus,
+  CheckCircle2,
+  X,
+} from 'lucide-react';
+
+interface StorageAccount {
+  id: string;
+  provider: 'CLOUDINARY' | 'GOOGLE_DRIVE' | 'DROPBOX' | 'ONEDRIVE';
+  name: string;
+  accountIdentifier: string | null;
+  isDefault: boolean;
+  status: string;
+  quotaTotalBytes: number | null;
+  quotaUsedBytes: number | null;
+  quotaAvailableBytes: number | null;
+  lastSyncedAt: string | null;
+  fileCount: number;
+}
+
+interface FolderItem {
+  id: string;
+  name: string;
+  parentId: string | null;
+  storageAccount: { id: string; name: string; provider: string };
+  _count: { files: number; children: number };
+}
+
+interface FileItem {
+  id: string;
+  name: string;
+  extension: string;
+  mimeType: string;
+  sizeBytes: number;
+  isStarred: boolean;
+  isTrashed: boolean;
+  updatedAt: string;
+  storageAccount: { id: string; name: string; provider: string };
+}
+
+interface AnalyticsData {
+  totalUsedBytes: number;
+  totalAvailableBytes: number | null;
+  totalCapacityBytes: number | null;
+  userQuotaBytes: number;
+  trackedBytes: number;
+  byProvider: Record<string, { used: number; total: number; count: number }>;
+  byType: Record<string, { count: number; bytes: number }>;
+  largestFiles: { id: string; name: string; sizeBytes: number; extension: string }[];
+}
+
+interface TransferJob {
+  id: string;
+  fileName: string;
+  totalBytes: number;
+  transferredBytes: number;
+  status: string;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined) return 'Unavailable';
+  if (bytes === 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${(bytes / Math.pow(k, i)).toFixed(1)} ${sizes[i]}`;
+}
+
+function getFileIcon(mime: string, ext: string) {
+  if (mime.startsWith('image/')) return <FileImage className="h-5 w-5 text-sky-400" />;
+  if (mime.startsWith('video/')) return <FileVideo className="h-5 w-5 text-purple-400" />;
+  if (mime.startsWith('audio/')) return <FileAudio className="h-5 w-5 text-pink-400" />;
+  if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext.toLowerCase()))
+    return <FileArchive className="h-5 w-5 text-amber-400" />;
+  if (['bin', 'img', 'iso', 'apk', 'sh', 'py', 'ts', 'js', 'json'].includes(ext.toLowerCase()))
+    return <FileCode className="h-5 w-5 text-emerald-400" />;
+  if (mime.includes('pdf') || mime.includes('text'))
+    return <FileText className="h-5 w-5 text-rose-400" />;
+  return <File className="h-5 w-5 text-slate-400" />;
+}
+
+export default function ExplorerPage() {
+  const router = useRouter();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [section, setSection] = useState<
+    'all' | 'recent' | 'starred' | 'trash' | 'accounts' | 'analytics' | 'transfers'
+  >('all');
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
+  const [sortBy, setSortBy] = useState<'name' | 'size' | 'date' | 'type'>('name');
+  const [search, setSearch] = useState('');
+
+  const [folderStack, setFolderStack] = useState<{ id: string | null; name: string }[]>([
+    { id: null, name: 'My Files' },
+  ]);
+  const currentFolderId = folderStack[folderStack.length - 1]?.id ?? null;
+
+  const [folders, setFolders] = useState<FolderItem[]>([]);
+  const [files, setFiles] = useState<FileItem[]>([]);
+  const [accounts, setAccounts] = useState<StorageAccount[]>([]);
+  const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
+  const [transfers, setTransfers] = useState<TransferJob[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+  const [uploading, setUploading] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+
+  // Connect Account Modal
+  const [showConnect, setShowConnect] = useState(false);
+  const [connProvider, setConnProvider] = useState<
+    'CLOUDINARY' | 'GOOGLE_DRIVE' | 'DROPBOX' | 'ONEDRIVE'
+  >('CLOUDINARY');
+  const [connName, setConnName] = useState('');
+  const [connCloudName, setConnCloudName] = useState('');
+  const [connApiKey, setConnApiKey] = useState('');
+  const [connApiSecret, setConnApiSecret] = useState('');
+  const [connToken, setConnToken] = useState('');
+  const [connError, setConnError] = useState('');
+
+  // Transfer Modal
+  const [transferFile, setTransferFile] = useState<FileItem | null>(null);
+  const [targetAccId, setTargetAccId] = useState('');
+
+  const loadAccounts = useCallback(async () => {
+    const res = await fetch('/api/storage/accounts');
+    if (res.status === 401) {
+      router.push('/login');
+      return;
+    }
+    if (res.ok) {
+      const data = await res.json();
+      setAccounts(data.accounts || []);
+      if (!selectedAccountId && data.accounts?.length > 0) {
+        const def = data.accounts.find((a: StorageAccount) => a.isDefault) || data.accounts[0];
+        setSelectedAccountId(def.id);
+      }
+    }
+  }, [router, selectedAccountId]);
+
+  const loadFiles = useCallback(async () => {
+    if (['accounts', 'analytics', 'transfers'].includes(section)) return;
+    const params = new URLSearchParams({
+      view: section,
+      sortBy,
+      ...(currentFolderId ? { folderId: currentFolderId } : {}),
+      ...(search ? { q: search } : {}),
+    });
+    const res = await fetch(`/api/files?${params.toString()}`);
+    if (res.ok) {
+      const data = await res.json();
+      setFolders(data.folders || []);
+      setFiles(data.files || []);
+    }
+  }, [section, sortBy, currentFolderId, search]);
+
+  const loadAnalytics = useCallback(async () => {
+    const res = await fetch('/api/storage/analytics');
+    if (res.ok) setAnalytics(await res.json());
+  }, []);
+
+  const loadTransfers = useCallback(async () => {
+    const res = await fetch('/api/transfers');
+    if (res.ok) {
+      const data = await res.json();
+      setTransfers(data.transfers || []);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAccounts();
+  }, [loadAccounts]);
+
+  useEffect(() => {
+    loadFiles();
+    if (section === 'analytics') loadAnalytics();
+    if (section === 'transfers') loadTransfers();
+  }, [section, loadFiles, loadAnalytics, loadTransfers]);
+
+  async function handleUpload(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    setUploading(true);
+    setStatusMsg(`Uploading ${fileList.length} file(s)...`);
+    try {
+      for (const file of Array.from(fileList)) {
+        const fd = new FormData();
+        fd.append('file', file);
+        if (selectedAccountId) fd.append('storageAccountId', selectedAccountId);
+        if (currentFolderId) fd.append('folderId', currentFolderId);
+
+        const res = await fetch('/api/files/upload', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          setStatusMsg(`Error uploading ${file.name}: ${data.error}`);
+        }
+      }
+      setStatusMsg('Upload complete');
+      loadFiles();
+      loadAccounts();
+    } finally {
+      setUploading(false);
+      setTimeout(() => setStatusMsg(''), 4000);
+    }
+  }
+
+  async function handleCreateFolder() {
+    const name = prompt('Enter new folder name:');
+    if (!name?.trim()) return;
+    const res = await fetch('/api/files', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: name.trim(),
+        parentId: currentFolderId,
+        storageAccountId: selectedAccountId || undefined,
+      }),
+    });
+    if (res.ok) loadFiles();
+  }
+
+  async function handleFileAction(id: string, action: string, extra?: Record<string, unknown>) {
+    const res = await fetch(`/api/files/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, ...extra }),
+    });
+    const data = await res.json();
+    if (action === 'CREATE_SHARE' && data.shareToken) {
+      const url = `${window.location.origin}/api/files/${id}/download?token=${data.shareToken}`;
+      navigator.clipboard?.writeText(url);
+      setStatusMsg('Share link copied to clipboard!');
+      setTimeout(() => setStatusMsg(''), 4000);
+    }
+    loadFiles();
+  }
+
+  async function handlePermanentDelete(id: string) {
+    if (!confirm('Permanently delete this file from cloud storage?')) return;
+    await fetch(`/api/files/${id}`, { method: 'DELETE' });
+    loadFiles();
+    loadAccounts();
+  }
+
+  async function handleConnectAccount(e: React.FormEvent) {
+    e.preventDefault();
+    setConnError('');
+    const res = await fetch('/api/storage/accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: connProvider,
+        name: connName,
+        cloudName: connCloudName,
+        apiKey: connApiKey,
+        apiSecret: connApiSecret,
+        accessToken: connToken,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setConnError(data.error || 'Failed to connect account');
+      return;
+    }
+    setShowConnect(false);
+    setConnName('');
+    setConnCloudName('');
+    setConnApiKey('');
+    setConnApiSecret('');
+    setConnToken('');
+    loadAccounts();
+  }
+
+  async function handleTransferSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!transferFile || !targetAccId) return;
+    setStatusMsg(`Transferring ${transferFile.name}...`);
+    const res = await fetch('/api/transfers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileId: transferFile.id, targetAccountId: targetAccId }),
+    });
+    const data = await res.json();
+    setTransferFile(null);
+    if (!res.ok) {
+      setStatusMsg(`Transfer failed: ${data.error}`);
+    } else {
+      setStatusMsg('Cross-provider transfer completed!');
+      loadFiles();
+    }
+    setTimeout(() => setStatusMsg(''), 4000);
+  }
+
+  async function handleLogout() {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    router.push('/login');
+  }
+
+  return (
+    <div className="flex h-screen bg-zinc-950 text-zinc-100 antialiased">
+      {/* Left Sidebar */}
+      <aside className="flex w-60 shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/40">
+        <div className="flex h-14 items-center gap-2.5 border-b border-zinc-800 px-4">
+          <Cloud className="h-5 w-5 text-white" />
+          <span className="text-sm font-semibold tracking-tight text-white">NetCraft Cloud</span>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-3 text-xs">
+          {[
+            { id: 'all', label: 'All Files', icon: Folder },
+            { id: 'recent', label: 'Recent', icon: Clock },
+            { id: 'starred', label: 'Starred', icon: Star },
+            { id: 'trash', label: 'Trash', icon: Trash2 },
+          ].map((item) => (
+            <button
+              key={item.id}
+              onClick={() => {
+                setSection(item.id as typeof section);
+                if (item.id === 'all') setFolderStack([{ id: null, name: 'My Files' }]);
+              }}
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 font-medium transition ${
+                section === item.id
+                  ? 'bg-sky-500/15 text-sky-400'
+                  : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+              }`}
+            >
+              <item.icon className="h-4 w-4" />
+              {item.label}
+            </button>
+          ))}
+
+          <div className="my-3 border-t border-slate-800 pt-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            Multi-Cloud
+          </div>
+
+          {[
+            { id: 'accounts', label: 'Storage Accounts', icon: HardDrive },
+            { id: 'analytics', label: 'Live Analytics', icon: BarChart3 },
+            { id: 'transfers', label: 'Transfers', icon: ArrowRightLeft },
+          ].map((item) => (
+            <button
+              key={item.id}
+              onClick={() => setSection(item.id as typeof section)}
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 font-medium transition ${
+                section === item.id
+                  ? 'bg-sky-500/15 text-sky-400'
+                  : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+              }`}
+            >
+              <item.icon className="h-4 w-4" />
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="border-t border-slate-800 p-3">
+          <button
+            onClick={handleLogout}
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs text-slate-400 hover:bg-slate-800 hover:text-white"
+          >
+            <LogOut className="h-4 w-4" />
+            Sign Out
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex flex-1 flex-col overflow-hidden">
+        {/* Top Toolbar */}
+        <header className="flex h-14 items-center justify-between gap-4 border-b border-slate-800 bg-slate-900/40 px-5">
+          <div className="flex items-center gap-2 text-xs">
+            {section === 'all' && (
+              <>
+                <button
+                  disabled={folderStack.length <= 1}
+                  onClick={() => setFolderStack((s) => s.slice(0, -1))}
+                  className="rounded p-1.5 text-slate-400 hover:bg-slate-800 disabled:opacity-30"
+                >
+                  <ArrowUp className="h-4 w-4" />
+                </button>
+                <div className="flex items-center gap-1">
+                  {folderStack.map((f, idx) => (
+                    <div key={f.id ?? 'root'} className="flex items-center gap-1">
+                      {idx > 0 && <ChevronRight className="h-3.5 w-3.5 text-slate-600" />}
+                      <button
+                        onClick={() => setFolderStack((s) => s.slice(0, idx + 1))}
+                        className="rounded px-1.5 py-0.5 font-medium text-slate-200 hover:bg-slate-800"
+                      >
+                        {f.name}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+            {section !== 'all' && (
+              <span className="text-sm font-semibold capitalize text-white">{section}</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {statusMsg && (
+              <span className="rounded-md bg-sky-500/15 px-2.5 py-1 text-xs text-sky-300">
+                {statusMsg}
+              </span>
+            )}
+
+            <div className="relative">
+              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search all clouds..."
+                className="w-48 rounded-lg border border-slate-800 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white outline-none focus:border-sky-500"
+              />
+            </div>
+
+            {accounts.length > 0 && (
+              <select
+                value={selectedAccountId}
+                onChange={(e) => setSelectedAccountId(e.target.value)}
+                className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 outline-none"
+                title="Upload Destination"
+              >
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({a.provider})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              onClick={handleCreateFolder}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              New Folder
+            </button>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => handleUpload(e.target.files)}
+            />
+            <button
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-md bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-50"
+            >
+              <UploadCloud className="h-3.5 w-3.5" />
+              {uploading ? 'Uploading...' : 'Upload'}
+            </button>
+
+            <div className="flex rounded-lg border border-slate-800 bg-slate-900 p-0.5">
+              <button
+                onClick={() => setViewMode('list')}
+                className={`rounded p-1 ${viewMode === 'list' ? 'bg-slate-800 text-white' : 'text-slate-500'}`}
+              >
+                <List className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => setViewMode('grid')}
+                className={`rounded p-1 ${viewMode === 'grid' ? 'bg-slate-800 text-white' : 'text-slate-500'}`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Main Workspace */}
+        <main
+          className="flex-1 overflow-y-auto p-6"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            handleUpload(e.dataTransfer.files);
+          }}
+        >
+          {/* Storage Accounts View */}
+          {section === 'accounts' && (
+            <div>
+              <div className="mb-6 flex items-center justify-between">
+                <div>
+                  <h2 className="text-lg font-semibold text-white">Assigned Storage Accounts</h2>
+                  <p className="text-xs text-zinc-400">
+                    Cloud storage accounts provisioned and managed by your administrator.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                {accounts.map((acc) => {
+                  const pct =
+                    acc.quotaTotalBytes && acc.quotaUsedBytes !== null
+                      ? Math.min(100, Math.round((acc.quotaUsedBytes / acc.quotaTotalBytes) * 100))
+                      : null;
+                  return (
+                    <div
+                      key={acc.id}
+                      className="rounded-xl border border-slate-800 bg-slate-900/60 p-5"
+                    >
+                      <div className="flex items-start justify-between">
+                        <div>
+                          <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-sky-400">
+                            {acc.provider}
+                          </span>
+                          <h3 className="mt-2 text-sm font-semibold text-white">{acc.name}</h3>
+                          <p className="text-xs text-slate-400">
+                            {acc.accountIdentifier || 'Connected'}
+                          </p>
+                        </div>
+                        {acc.isDefault && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
+                            <CheckCircle2 className="h-3 w-3" /> Default
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-4">
+                        <div className="flex justify-between text-xs text-slate-400">
+                          <span>Used: {formatBytes(acc.quotaUsedBytes)}</span>
+                          <span>Total: {formatBytes(acc.quotaTotalBytes)}</span>
+                        </div>
+                        <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                          <div
+                            className="h-full rounded-full bg-sky-500"
+                            style={{ width: `${pct ?? 0}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3 text-xs">
+                        <button
+                          onClick={async () => {
+                            await fetch(`/api/storage/accounts/${acc.id}`, {
+                              method: 'PATCH',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ action: 'SYNC' }),
+                            });
+                            loadAccounts();
+                          }}
+                          className="inline-flex items-center gap-1 text-slate-400 hover:text-white"
+                        >
+                          <RefreshCw className="h-3 w-3" /> Sync
+                        </button>
+                        {!acc.isDefault && (
+                          <button
+                            onClick={async () => {
+                              await fetch(`/api/storage/accounts/${acc.id}`, {
+                                method: 'PATCH',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ isDefault: true }),
+                              });
+                              loadAccounts();
+                            }}
+                            className="text-sky-400 hover:underline"
+                          >
+                            Set Default
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Live Analytics View */}
+          {section === 'analytics' && analytics && (
+            <div className="space-y-6">
+              <h2 className="text-lg font-semibold text-white">Live Storage Analytics</h2>
+              <div className="grid gap-4 sm:grid-cols-3">
+                <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                  <div className="text-xs text-slate-400">Total Used Storage</div>
+                  <div className="mt-1 text-2xl font-bold text-white">
+                    {formatBytes(analytics.totalUsedBytes)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                  <div className="text-xs text-slate-400">Total Available Storage</div>
+                  <div className="mt-1 text-2xl font-bold text-emerald-400">
+                    {formatBytes(analytics.totalAvailableBytes)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                  <div className="text-xs text-slate-400">Application User Quota</div>
+                  <div className="mt-1 text-2xl font-bold text-sky-400">
+                    {formatBytes(analytics.userQuotaBytes)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-6 lg:grid-cols-2">
+                <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                  <h3 className="mb-3 text-sm font-semibold text-white">By File Type</h3>
+                  <div className="space-y-2.5 text-xs">
+                    {Object.entries(analytics.byType).map(([cat, info]) => (
+                      <div key={cat} className="flex items-center justify-between">
+                        <span className="text-slate-300">
+                          {cat} ({info.count})
+                        </span>
+                        <span className="font-mono text-slate-400">{formatBytes(info.bytes)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                  <h3 className="mb-3 text-sm font-semibold text-white">Largest Files</h3>
+                  <div className="space-y-2.5 text-xs">
+                    {analytics.largestFiles.map((f) => (
+                      <div key={f.id} className="flex items-center justify-between">
+                        <span className="truncate text-slate-300">{f.name}</span>
+                        <span className="font-mono text-slate-400">{formatBytes(f.sizeBytes)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Transfers View */}
+          {section === 'transfers' && (
+            <div>
+              <h2 className="mb-4 text-lg font-semibold text-white">Cross-Provider Transfers</h2>
+              <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/50">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-800 bg-slate-900 text-slate-400">
+                    <tr>
+                      <th className="px-4 py-3">File</th>
+                      <th className="px-4 py-3">Size</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {transfers.map((t) => (
+                      <tr key={t.id}>
+                        <td className="px-4 py-3 font-medium text-white">{t.fileName}</td>
+                        <td className="px-4 py-3 text-slate-400">{formatBytes(t.totalBytes)}</td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] ${
+                              t.status === 'COMPLETED'
+                                ? 'bg-emerald-500/15 text-emerald-400'
+                                : t.status === 'FAILED'
+                                  ? 'bg-rose-500/15 text-rose-400'
+                                  : 'bg-sky-500/15 text-sky-400'
+                            }`}
+                          >
+                            {t.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-slate-400">
+                          {new Date(t.createdAt).toLocaleString()}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* File Explorer List / Grid */}
+          {['all', 'recent', 'starred', 'trash'].includes(section) && (
+            <>
+              <div className="mb-3 flex items-center justify-between text-xs text-slate-400">
+                <span>
+                  {folders.length} folders, {files.length} files (drag &amp; drop files anywhere to
+                  upload)
+                </span>
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                  className="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-xs text-slate-300"
+                >
+                  <option value="name">Sort: Name</option>
+                  <option value="size">Sort: Size</option>
+                  <option value="date">Sort: Date</option>
+                  <option value="type">Sort: Type</option>
+                </select>
+              </div>
+
+              {folders.length === 0 && files.length === 0 ? (
+                <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800 py-20 text-center">
+                  <UploadCloud className="h-10 w-10 text-slate-600" />
+                  <p className="mt-3 text-sm font-medium text-slate-300">This folder is empty</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Drag and drop files here or click Upload to store files in your connected cloud.
+                  </p>
+                </div>
+              ) : viewMode === 'grid' ? (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+                  {folders.map((folder) => (
+                    <button
+                      key={folder.id}
+                      onDoubleClick={() =>
+                        setFolderStack((s) => [...s, { id: folder.id, name: folder.name }])
+                      }
+                      className="flex flex-col items-center rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-center hover:border-sky-500/50 hover:bg-slate-900"
+                    >
+                      <Folder className="h-10 w-10 text-amber-400" />
+                      <span className="mt-2 w-full truncate text-xs font-medium text-slate-200">
+                        {folder.name}
+                      </span>
+                    </button>
+                  ))}
+                  {files.map((file) => (
+                    <div
+                      key={file.id}
+                      className="group relative flex flex-col items-center rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-center hover:border-slate-700"
+                    >
+                      {getFileIcon(file.mimeType, file.extension)}
+                      <span className="mt-2 w-full truncate text-xs font-medium text-slate-200">
+                        {file.name}
+                      </span>
+                      <span className="mt-0.5 text-[10px] text-slate-500">
+                        {formatBytes(file.sizeBytes)} · {file.storageAccount.provider}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/40">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-800 bg-slate-900 text-slate-400">
+                      <tr>
+                        <th className="px-4 py-2.5 font-medium">Name</th>
+                        <th className="px-4 py-2.5 font-medium">Cloud Provider</th>
+                        <th className="px-4 py-2.5 font-medium">Size</th>
+                        <th className="px-4 py-2.5 font-medium">Modified</th>
+                        <th className="px-4 py-2.5 text-right font-medium">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {folders.map((folder) => (
+                        <tr
+                          key={folder.id}
+                          onDoubleClick={() =>
+                            setFolderStack((s) => [...s, { id: folder.id, name: folder.name }])
+                          }
+                          className="cursor-pointer hover:bg-slate-800/40"
+                        >
+                          <td className="flex items-center gap-2.5 px-4 py-2.5 font-medium text-white">
+                            <Folder className="h-4 w-4 text-amber-400" />
+                            {folder.name}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-400">
+                            {folder.storageAccount.name}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-500">—</td>
+                          <td className="px-4 py-2.5 text-slate-500">—</td>
+                          <td className="px-4 py-2.5 text-right text-slate-500">Folder</td>
+                        </tr>
+                      ))}
+                      {files.map((file) => (
+                        <tr key={file.id} className="hover:bg-slate-800/40">
+                          <td className="flex items-center gap-2.5 px-4 py-2.5 font-medium text-slate-200">
+                            {getFileIcon(file.mimeType, file.extension)}
+                            <span className="truncate">{file.name}</span>
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-400">
+                            {file.storageAccount.name} ({file.storageAccount.provider})
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-slate-400">
+                            {formatBytes(file.sizeBytes)}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-400">
+                            {new Date(file.updatedAt).toLocaleDateString()}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <div className="flex justify-end gap-1">
+                              {!file.isTrashed ? (
+                                <>
+                                  <a
+                                    href={`/api/files/${file.id}/download`}
+                                    title="Download"
+                                    className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-sky-400"
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                  </a>
+                                  <button
+                                    title="Star"
+                                    onClick={() =>
+                                      handleFileAction(file.id, 'STAR', {
+                                        isStarred: !file.isStarred,
+                                      })
+                                    }
+                                    className={`rounded p-1.5 hover:bg-slate-800 ${
+                                      file.isStarred ? 'text-amber-400' : 'text-slate-400'
+                                    }`}
+                                  >
+                                    <Star className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    title="Copy Share Link"
+                                    onClick={() => handleFileAction(file.id, 'CREATE_SHARE')}
+                                    className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-emerald-400"
+                                  >
+                                    <Share2 className="h-3.5 w-3.5" />
+                                  </button>
+                                  {accounts.length > 1 && (
+                                    <button
+                                      title="Transfer to another cloud"
+                                      onClick={() => {
+                                        setTransferFile(file);
+                                        const other = accounts.find(
+                                          (a) => a.id !== file.storageAccount.id
+                                        );
+                                        if (other) setTargetAccId(other.id);
+                                      }}
+                                      className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-indigo-400"
+                                    >
+                                      <ArrowRightLeft className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    title="Move to Trash"
+                                    onClick={() => handleFileAction(file.id, 'TRASH')}
+                                    className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    title="Restore"
+                                    onClick={() => handleFileAction(file.id, 'RESTORE')}
+                                    className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-emerald-400"
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    title="Delete Permanently"
+                                    onClick={() => handlePermanentDelete(file.id)}
+                                    className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Connect Storage Account Modal */}
+      {showConnect && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-base font-semibold text-white">Connect Storage Account</h3>
+              <button onClick={() => setShowConnect(false)} className="text-slate-400">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {connError && (
+              <div className="mb-3 rounded-lg bg-rose-500/10 p-2.5 text-xs text-rose-300">
+                {connError}
+              </div>
+            )}
+            <form onSubmit={handleConnectAccount} className="space-y-3 text-xs">
+              <div>
+                <label className="mb-1 block text-slate-400">Provider</label>
+                <select
+                  value={connProvider}
+                  onChange={(e) => setConnProvider(e.target.value as typeof connProvider)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                >
+                  <option value="CLOUDINARY">Cloudinary</option>
+                  <option value="GOOGLE_DRIVE">Google Drive (OAuth Token)</option>
+                  <option value="DROPBOX">Dropbox (OAuth Token)</option>
+                  <option value="ONEDRIVE">Microsoft OneDrive (OAuth Token)</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-slate-400">Account Label</label>
+                <input
+                  required
+                  value={connName}
+                  onChange={(e) => setConnName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                  placeholder="e.g. Firmware Cloudinary"
+                />
+              </div>
+              {connProvider === 'CLOUDINARY' ? (
+                <>
+                  <input
+                    required
+                    value={connCloudName}
+                    onChange={(e) => setConnCloudName(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                    placeholder="Cloud Name"
+                  />
+                  <input
+                    required
+                    value={connApiKey}
+                    onChange={(e) => setConnApiKey(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                    placeholder="API Key"
+                  />
+                  <input
+                    required
+                    type="password"
+                    value={connApiSecret}
+                    onChange={(e) => setConnApiSecret(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                    placeholder="API Secret"
+                  />
+                </>
+              ) : (
+                <input
+                  required
+                  type="password"
+                  value={connToken}
+                  onChange={(e) => setConnToken(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                  placeholder="OAuth Access Token"
+                />
+              )}
+              <button
+                type="submit"
+                className="w-full rounded-lg bg-sky-500 py-2 font-semibold text-slate-950 hover:bg-sky-400"
+              >
+                Test &amp; Connect
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Cross-Provider Transfer Modal */}
+      {transferFile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-6">
+            <h3 className="text-sm font-semibold text-white">
+              Transfer &ldquo;{transferFile.name}&rdquo;
+            </h3>
+            <form onSubmit={handleTransferSubmit} className="mt-4 space-y-3 text-xs">
+              <select
+                value={targetAccId}
+                onChange={(e) => setTargetAccId(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+              >
+                {accounts
+                  .filter((a) => a.id !== transferFile.storageAccount.id)
+                  .map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.provider})
+                    </option>
+                  ))}
+              </select>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTransferFile(null)}
+                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-sky-500 px-3 py-1.5 font-semibold text-slate-950"
+                >
+                  Start Transfer
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
