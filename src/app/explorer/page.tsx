@@ -222,11 +222,6 @@ export default function ExplorerPage() {
   }, [section, loadFiles, loadAnalytics, loadTransfers]);
 
   async function uploadSingleItem(itemId: string, file: File) {
-    const fd = new FormData();
-    fd.append('file', file);
-    if (selectedAccountId) fd.append('storageAccountId', selectedAccountId);
-    if (currentFolderId) fd.append('folderId', currentFolderId);
-
     const startedAt = Date.now();
     setUploadQueue((q) =>
       q.map((it) =>
@@ -236,68 +231,188 @@ export default function ExplorerPage() {
       )
     );
 
-    await new Promise<void>((resolve) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/files/upload');
-      xhr.upload.onprogress = (ev) => {
-        if (!ev.lengthComputable) return;
-        const percent = Math.round((ev.loaded / ev.total) * 100);
-        const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-        const speed = ev.loaded / elapsedSec;
-        const etaSec = speed > 0 ? Math.max(0, Math.round((ev.total - ev.loaded) / speed)) : null;
-        setUploadQueue((q) =>
-          q.map((it) =>
-            it.id === itemId
-              ? {
-                  ...it,
-                  stage: percent >= 100 ? 'VERIFYING' : 'UPLOADING',
-                  percent,
-                  elapsedSec,
-                  etaSec,
+    try {
+      // 1. Request signed upload authorization
+      const signRes = await fetch('/api/files/upload/sign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: file.name,
+          sizeBytes: file.size,
+          mimeType: file.type || 'application/octet-stream',
+          storageAccountId: selectedAccountId || undefined,
+          folderId: currentFolderId,
+        }),
+      });
+      const signData = await signRes.json();
+      if (!signRes.ok) {
+        throw new Error(signData.error || `Authorization failed (${signRes.status})`);
+      }
+
+      if (signData.directUpload && signData.provider === 'CLOUDINARY') {
+        const endpoint = `https://api.cloudinary.com/v1_1/${signData.cloudName}/${signData.resourceType}/upload`;
+        const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MiB chunks
+        const uniqueUploadId = `nc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+        let finalCloudRes: Record<string, unknown> | null = null;
+
+        for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+          const start = chunkIdx * CHUNK_SIZE;
+          const end = Math.min(start + CHUNK_SIZE, file.size);
+          const chunk = totalChunks > 1 ? file.slice(start, end) : file;
+
+          finalCloudRes = await new Promise<Record<string, unknown>>((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', endpoint);
+            if (totalChunks > 1) {
+              xhr.setRequestHeader('X-Unique-Upload-Id', uniqueUploadId);
+              xhr.setRequestHeader('Content-Range', `bytes ${start}-${end - 1}/${file.size}`);
+            }
+
+            xhr.upload.onprogress = (ev) => {
+              if (!ev.lengthComputable) return;
+              const uploadedTotal = start + ev.loaded;
+              const percent = Math.min(100, Math.round((uploadedTotal / file.size) * 100));
+              const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+              const speed = uploadedTotal / elapsedSec;
+              const etaSec =
+                speed > 0 ? Math.max(0, Math.round((file.size - uploadedTotal) / speed)) : null;
+              setUploadQueue((q) =>
+                q.map((it) =>
+                  it.id === itemId
+                    ? {
+                        ...it,
+                        stage: percent >= 100 && chunkIdx === totalChunks - 1 ? 'VERIFYING' : 'UPLOADING',
+                        percent,
+                        elapsedSec,
+                        etaSec,
+                      }
+                    : it
+                )
+              );
+            };
+
+            xhr.onload = () => {
+              try {
+                const resJson = JSON.parse(xhr.responseText);
+                if (xhr.status >= 200 && xhr.status < 300) {
+                  resolve(resJson);
+                } else {
+                  reject(
+                    new Error(
+                      resJson?.error?.message ||
+                        `Provider rejected upload (${xhr.status})`
+                    )
+                  );
                 }
-              : it
-          )
+              } catch {
+                reject(new Error(`Invalid provider response (${xhr.status})`));
+              }
+            };
+            xhr.onerror = () => reject(new Error('Network error during direct cloud upload'));
+
+            const fd = new FormData();
+            fd.append('file', chunk);
+            fd.append('api_key', signData.apiKey);
+            fd.append('timestamp', String(signData.timestamp));
+            fd.append('signature', signData.signature);
+            fd.append('folder', signData.folder);
+            fd.append('public_id', signData.publicId);
+            xhr.send(fd);
+          });
+        }
+
+        if (!finalCloudRes || !finalCloudRes.public_id) {
+          throw new Error('Cloudinary did not return a valid asset identifier');
+        }
+
+        setUploadQueue((q) =>
+          q.map((it) => (it.id === itemId ? { ...it, stage: 'VERIFYING', percent: 100 } : it))
         );
-      };
-      xhr.onload = () => {
-        try {
-          const data = JSON.parse(xhr.responseText);
-          if (xhr.status >= 200 && xhr.status < 300 && data.ok && data.file) {
-            setUploadQueue((q) =>
-              q.map((it) => (it.id === itemId ? { ...it, stage: 'COMPLETED', percent: 100 } : it))
-            );
-            loadFiles();
-            loadAccounts();
-          } else {
-            setUploadQueue((q) =>
-              q.map((it) =>
-                it.id === itemId
-                  ? { ...it, stage: 'FAILED', error: data.error || `HTTP ${xhr.status}` }
-                  : it
-              )
-            );
-          }
-        } catch {
+
+        const completeRes = await fetch('/api/files/upload/complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            storageAccountId: signData.storageAccountId,
+            folderId: currentFolderId,
+            name: file.name,
+            mimeType: file.type || 'application/octet-stream',
+            sizeBytes: Number(finalCloudRes.bytes || file.size),
+            providerFileId: String(finalCloudRes.public_id),
+            resourceType: String(finalCloudRes.resource_type || signData.resourceType),
+            secureUrl: finalCloudRes.secure_url ? String(finalCloudRes.secure_url) : null,
+            checksum: finalCloudRes.etag ? String(finalCloudRes.etag) : null,
+          }),
+        });
+        const completeData = await completeRes.json();
+        if (!completeRes.ok || !completeData.ok) {
+          throw new Error(completeData.error || 'Failed to save file metadata');
+        }
+
+        setUploadQueue((q) =>
+          q.map((it) => (it.id === itemId ? { ...it, stage: 'COMPLETED', percent: 100 } : it))
+        );
+        loadFiles();
+        loadAccounts();
+        return;
+      }
+
+      // Fallback for non-Cloudinary providers (Google Drive, Dropbox, OneDrive)
+      const fd = new FormData();
+      fd.append('file', file);
+      if (selectedAccountId) fd.append('storageAccountId', selectedAccountId);
+      if (currentFolderId) fd.append('folderId', currentFolderId);
+
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/files/upload');
+        xhr.upload.onprogress = (ev) => {
+          if (!ev.lengthComputable) return;
+          const percent = Math.round((ev.loaded / ev.total) * 100);
+          const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+          const speed = ev.loaded / elapsedSec;
+          const etaSec = speed > 0 ? Math.max(0, Math.round((ev.total - ev.loaded) / speed)) : null;
           setUploadQueue((q) =>
             q.map((it) =>
-              it.id === itemId ? { ...it, stage: 'FAILED', error: 'Invalid server response' } : it
+              it.id === itemId
+                ? {
+                    ...it,
+                    stage: percent >= 100 ? 'VERIFYING' : 'UPLOADING',
+                    percent,
+                    elapsedSec,
+                    etaSec,
+                  }
+                : it
             )
           );
-        }
-        resolve();
-      };
-      xhr.onerror = () => {
-        setUploadQueue((q) =>
-          q.map((it) =>
-            it.id === itemId
-              ? { ...it, stage: 'FAILED', error: 'Network error during upload' }
-              : it
-          )
-        );
-        resolve();
-      };
-      xhr.send(fd);
-    });
+        };
+        xhr.onload = () => {
+          try {
+            const data = JSON.parse(xhr.responseText);
+            if (xhr.status >= 200 && xhr.status < 300 && data.ok && data.file) {
+              setUploadQueue((q) =>
+                q.map((it) => (it.id === itemId ? { ...it, stage: 'COMPLETED', percent: 100 } : it))
+              );
+              loadFiles();
+              loadAccounts();
+              resolve();
+            } else {
+              reject(new Error(data.error || `HTTP ${xhr.status}`));
+            }
+          } catch {
+            reject(new Error('Invalid server response'));
+          }
+        };
+        xhr.onerror = () => reject(new Error('Network error during upload'));
+        xhr.send(fd);
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Upload failed';
+      setUploadQueue((q) =>
+        q.map((it) => (it.id === itemId ? { ...it, stage: 'FAILED', error: msg } : it))
+      );
+    }
   }
 
   async function handleUpload(fileList: FileList | null) {
