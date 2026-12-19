@@ -75,16 +75,13 @@ export async function POST(req: NextRequest) {
       apiSecret: string;
     };
 
-    cloudinary.config({
-      cloud_name: config.cloudName.trim(),
-      api_key: config.apiKey.trim(),
-      api_secret: config.apiSecret.trim(),
-      secure: true,
-    });
-
     try {
       const resource = await cloudinary.api.resource(data.providerFileId, {
         resource_type: data.resourceType as 'image' | 'video' | 'raw',
+        cloud_name: config.cloudName.trim(),
+        api_key: config.apiKey.trim(),
+        api_secret: config.apiSecret.trim(),
+        secure: true,
       });
       if (!resource || !resource.public_id) {
         return NextResponse.json(

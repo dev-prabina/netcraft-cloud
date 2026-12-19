@@ -124,6 +124,7 @@ model FileItem {
   storageAccount StorageAccount @relation(fields: [storageAccountId], references: [id], onDelete: Cascade)
   folder         Folder?        @relation(fields: [folderId], references: [id], onDelete: SetNull)
 
+  @@unique([userId, storageAccountId, providerFileId])
   @@index([userId, folderId, isTrashed])
   @@index([storageAccountId])
   @@index([name])
