@@ -131,6 +131,17 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    let parentDriveId: string | undefined;
+    if (folderId) {
+      const targetFolder = await prisma.folder.findFirst({
+        where: { id: folderId, userId: session.id, isTrashed: false },
+        select: { providerFolderId: true },
+      });
+      if (targetFolder?.providerFolderId) {
+        parentDriveId = targetFolder.providerFolderId;
+      }
+    }
+
     const origin = process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin;
     const initRes = await fetch(
       'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,md5Checksum',
@@ -143,7 +154,11 @@ export async function POST(req: NextRequest) {
           'X-Upload-Content-Length': String(sizeBytes),
           Origin: origin,
         },
-        body: JSON.stringify({ name: filename, mimeType }),
+        body: JSON.stringify({
+          name: filename,
+          mimeType,
+          ...(parentDriveId ? { parents: [parentDriveId] } : {}),
+        }),
       }
     );
 

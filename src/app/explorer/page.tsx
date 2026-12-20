@@ -34,7 +34,10 @@ import {
   CheckCircle2,
   X,
   MoreVertical,
+  Menu,
+  FolderUp,
 } from 'lucide-react';
+import JSZip from 'jszip';
 
 interface StorageAccount {
   id: string;
@@ -116,6 +119,9 @@ function getFileIcon(mime: string, ext: string) {
 export default function ExplorerPage() {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const zipInputRef = useRef<HTMLInputElement>(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [section, setSection] = useState<
     'drives' | 'all' | 'recent' | 'starred' | 'trash' | 'accounts' | 'analytics' | 'transfers'
@@ -225,7 +231,8 @@ export default function ExplorerPage() {
     if (section === 'transfers') loadTransfers();
   }, [section, loadFiles, loadAnalytics, loadTransfers]);
 
-  async function uploadSingleItem(itemId: string, file: File) {
+  async function uploadSingleItem(itemId: string, file: File, targetFolderId?: string | null) {
+    const destFolderId = targetFolderId !== undefined ? targetFolderId : currentFolderId;
     const startedAt = Date.now();
     setUploadQueue((q) =>
       q.map((it) =>
@@ -245,7 +252,7 @@ export default function ExplorerPage() {
           sizeBytes: file.size,
           mimeType: file.type || 'application/octet-stream',
           storageAccountId: selectedAccountId || undefined,
-          folderId: currentFolderId,
+          folderId: destFolderId,
         }),
       });
       const signData = await signRes.json();
@@ -342,7 +349,7 @@ export default function ExplorerPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             storageAccountId: signData.storageAccountId,
-            folderId: currentFolderId,
+            folderId: destFolderId,
             name: file.name,
             mimeType: file.type || 'application/octet-stream',
             sizeBytes: Number(finalCloudRes.bytes || file.size),
@@ -433,7 +440,7 @@ export default function ExplorerPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             storageAccountId: signData.storageAccountId,
-            folderId: currentFolderId,
+            folderId: destFolderId,
             name: file.name,
             mimeType: file.type || 'application/octet-stream',
             sizeBytes: Number(finalDriveRes.size || file.size),
@@ -460,7 +467,7 @@ export default function ExplorerPage() {
       const fd = new FormData();
       fd.append('file', file);
       if (selectedAccountId) fd.append('storageAccountId', selectedAccountId);
-      if (currentFolderId) fd.append('folderId', currentFolderId);
+      if (destFolderId) fd.append('folderId', destFolderId);
 
       await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
@@ -531,6 +538,174 @@ export default function ExplorerPage() {
       for (const item of newItems) {
         await uploadSingleItem(item.id, item.file);
       }
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function ensureFolderHierarchy(
+    dirPaths: string[],
+    baseFolderId: string | null
+  ): Promise<Map<string, string>> {
+    const pathMap = new Map<string, string>();
+    const sorted = Array.from(new Set(dirPaths)).sort(
+      (a, b) => a.split('/').length - b.split('/').length
+    );
+
+    for (const dirPath of sorted) {
+      const parts = dirPath.split('/').filter(Boolean);
+      let parentId = baseFolderId;
+      let accPath = '';
+      for (const part of parts) {
+        accPath = accPath ? `${accPath}/${part}` : part;
+        if (pathMap.has(accPath)) {
+          parentId = pathMap.get(accPath)!;
+          continue;
+        }
+        const res = await fetch('/api/files', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: part,
+            parentId,
+            storageAccountId: selectedAccountId || undefined,
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || `Failed to create folder "${part}"`);
+        }
+        const data = await res.json();
+        pathMap.set(accPath, data.folder.id);
+        parentId = data.folder.id;
+      }
+    }
+    return pathMap;
+  }
+
+  async function handleFolderUpload(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    setUploading(true);
+    setStatusMsg('Creating folder structure...');
+    try {
+      const filesArr = Array.from(fileList);
+      const dirPaths: string[] = [];
+      for (const f of filesArr) {
+        const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+        const parts = rel.split('/').filter((p) => p && p !== '.' && p !== '..');
+        if (parts.length > 1) {
+          dirPaths.push(parts.slice(0, -1).join('/'));
+        }
+      }
+
+      const pathMap = await ensureFolderHierarchy(dirPaths, currentFolderId);
+      setStatusMsg('');
+
+      const queueEntries = filesArr.map((file) => {
+        const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+        const parts = rel.split('/').filter((p) => p && p !== '.' && p !== '..');
+        const dirKey = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+        const targetFolderId = dirKey ? pathMap.get(dirKey) ?? currentFolderId : currentFolderId;
+        return {
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          fileName: rel,
+          sizeBytes: file.size,
+          stage: 'PREPARING' as const,
+          percent: 0,
+          elapsedSec: 0,
+          etaSec: null,
+          targetFolderId,
+        };
+      });
+
+      setUploadQueue((q) => [...queueEntries, ...q]);
+
+      // Bounded concurrency = 3
+      const CONCURRENCY = 3;
+      for (let i = 0; i < queueEntries.length; i += CONCURRENCY) {
+        const batch = queueEntries.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          batch.map((entry) => uploadSingleItem(entry.id, entry.file, entry.targetFolderId))
+        );
+      }
+      loadFiles();
+      loadAccounts();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Folder upload failed');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleZipExtractUpload(fileList: FileList | null) {
+    const zipFile = fileList?.[0];
+    if (!zipFile) return;
+    setUploading(true);
+    setStatusMsg(`Extracting ${zipFile.name}...`);
+    try {
+      const zip = await JSZip.loadAsync(zipFile);
+      const entries = Object.values(zip.files).filter((e) => !e.dir);
+      const dirPaths: string[] = [];
+      for (const entry of entries) {
+        const clean = entry.name.replace(/\\/g, '/');
+        if (clean.includes('..')) continue;
+        const parts = clean.split('/').filter(Boolean);
+        if (parts.length > 1) {
+          dirPaths.push(parts.slice(0, -1).join('/'));
+        }
+      }
+
+      const pathMap = await ensureFolderHierarchy(dirPaths, currentFolderId);
+      setStatusMsg('');
+
+      const queueEntries: {
+        id: string;
+        file: File;
+        fileName: string;
+        sizeBytes: number;
+        stage: 'PREPARING';
+        percent: number;
+        elapsedSec: number;
+        etaSec: null;
+        targetFolderId: string | null;
+      }[] = [];
+
+      for (const entry of entries) {
+        const clean = entry.name.replace(/\\/g, '/');
+        if (clean.includes('..')) continue;
+        const parts = clean.split('/').filter(Boolean);
+        const fileName = parts[parts.length - 1];
+        if (!fileName) continue;
+        const blob = await entry.async('blob');
+        const extractedFile = new window.File([blob], fileName, { type: 'application/octet-stream' });
+        const dirKey = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+        const targetFolderId = dirKey ? pathMap.get(dirKey) ?? currentFolderId : currentFolderId;
+        queueEntries.push({
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          file: extractedFile,
+          fileName: clean,
+          sizeBytes: extractedFile.size,
+          stage: 'PREPARING',
+          percent: 0,
+          elapsedSec: 0,
+          etaSec: null,
+          targetFolderId,
+        });
+      }
+
+      setUploadQueue((q) => [...queueEntries, ...q]);
+      const CONCURRENCY = 3;
+      for (let i = 0; i < queueEntries.length; i += CONCURRENCY) {
+        const batch = queueEntries.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          batch.map((entry) => uploadSingleItem(entry.id, entry.file, entry.targetFolderId))
+        );
+      }
+      loadFiles();
+      loadAccounts();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'ZIP extraction failed');
     } finally {
       setUploading(false);
     }
@@ -636,9 +811,9 @@ export default function ExplorerPage() {
   }
 
   return (
-    <div className="flex h-screen bg-zinc-950 text-zinc-100 antialiased">
-      {/* Left Sidebar */}
-      <aside className="flex w-60 shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/40">
+    <div className="flex h-[100dvh] bg-zinc-950 text-zinc-100 antialiased">
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden w-60 shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/40 md:flex">
         <div className="flex h-14 items-center gap-2.5 border-b border-zinc-800 px-4">
           <Cloud className="h-5 w-5 text-white" />
           <span className="text-sm font-semibold tracking-tight text-white">NetCraft Cloud</span>
@@ -742,11 +917,103 @@ export default function ExplorerPage() {
         </div>
       </aside>
 
+      {/* Mobile Slide-Over Navigation Drawer */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-50 flex bg-black/70 md:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        >
+          <aside
+            className="flex h-full w-72 flex-col border-r border-zinc-800 bg-zinc-950 p-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-zinc-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Cloud className="h-5 w-5 text-white" />
+                <span className="text-sm font-semibold text-white">NetCraft Cloud</span>
+              </div>
+              <button
+                onClick={() => setMobileNavOpen(false)}
+                className="rounded p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 space-y-1 overflow-y-auto text-xs">
+              {[
+                { id: 'drives', label: 'My Cloud Drives', icon: HardDrive },
+                { id: 'recent', label: 'Recent', icon: Clock },
+                { id: 'starred', label: 'Starred', icon: Star },
+                { id: 'trash', label: 'Trash', icon: Trash2 },
+                { id: 'accounts', label: 'Storage Accounts', icon: HardDrive },
+                { id: 'analytics', label: 'Live Analytics', icon: BarChart3 },
+                { id: 'transfers', label: 'Transfers', icon: ArrowRightLeft },
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    setSection(item.id as typeof section);
+                    setActiveDriveId(null);
+                    setMobileNavOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 font-medium text-zinc-300 hover:bg-zinc-800"
+                >
+                  <item.icon className="h-4 w-4" />
+                  {item.label}
+                </button>
+              ))}
+              {accounts.length > 0 && (
+                <>
+                  <div className="my-2 border-t border-zinc-800 pt-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Drives
+                  </div>
+                  {accounts.map((acc, idx) => {
+                    const driveLetter = `${String.fromCharCode(67 + idx)}:`;
+                    return (
+                      <button
+                        key={acc.id}
+                        onClick={() => {
+                          setActiveDriveId(acc.id);
+                          setSelectedAccountId(acc.id);
+                          setSection('all');
+                          setFolderStack([{ id: null, name: `${driveLetter} ${acc.name}` }]);
+                          setMobileNavOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-zinc-300 hover:bg-zinc-800"
+                      >
+                        <span className="truncate">
+                          {driveLetter} {acc.name}
+                        </span>
+                        <span className="text-[10px] text-zinc-500">{acc.provider}</span>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+            <button
+              onClick={handleLogout}
+              className="mt-2 flex w-full items-center gap-2 rounded-lg border border-zinc-800 px-3 py-2.5 text-xs text-zinc-300 hover:bg-zinc-900"
+            >
+              <LogOut className="h-4 w-4" />
+              Sign Out
+            </button>
+          </aside>
+        </div>
+      )}
+
       {/* Main Content */}
-      <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="flex flex-1 flex-col overflow-hidden pb-14 md:pb-0">
         {/* Top Toolbar */}
-        <header className="flex h-14 items-center justify-between gap-4 border-b border-slate-800 bg-slate-900/40 px-5">
+        <header className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/40 px-3 py-2 md:px-5">
           <div className="flex items-center gap-2 text-xs">
+            <button
+              onClick={() => setMobileNavOpen(true)}
+              className="rounded-md p-2 text-zinc-300 hover:bg-zinc-800 md:hidden"
+              aria-label="Open navigation"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
             {section === 'all' && (
               <>
                 <button
@@ -824,13 +1091,46 @@ export default function ExplorerPage() {
               className="hidden"
               onChange={(e) => handleUpload(e.target.files)}
             />
+            <input
+              ref={folderInputRef}
+              type="file"
+              multiple
+              webkitdirectory=""
+              className="hidden"
+              onChange={(e) => handleFolderUpload(e.target.files)}
+            />
+            <input
+              ref={zipInputRef}
+              type="file"
+              accept=".zip"
+              className="hidden"
+              onChange={(e) => handleZipExtractUpload(e.target.files)}
+            />
             <button
               disabled={uploading}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-50"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-50"
             >
               <UploadCloud className="h-3.5 w-3.5" />
-              {uploading ? 'Uploading...' : 'Upload'}
+              <span>{uploading ? 'Uploading...' : 'Upload File'}</span>
+            </button>
+            <button
+              disabled={uploading}
+              onClick={() => folderInputRef.current?.click()}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-50"
+              title="Upload entire folder with nested structure"
+            >
+              <FolderUp className="h-3.5 w-3.5" />
+              <span>Upload Folder</span>
+            </button>
+            <button
+              disabled={uploading}
+              onClick={() => zipInputRef.current?.click()}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-50"
+              title="Mobile-friendly: Extract .zip and upload folder structure"
+            >
+              <FileArchive className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">ZIP Extract</span>
             </button>
 
             <div className="flex rounded-lg border border-slate-800 bg-slate-900 p-0.5">
@@ -1700,6 +2000,30 @@ export default function ExplorerPage() {
           </div>
         </div>
       )}
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-zinc-800 bg-zinc-950/95 py-1.5 backdrop-blur md:hidden">
+        {[
+          { id: 'drives', label: 'Drives', icon: HardDrive },
+          { id: 'recent', label: 'Recent', icon: Clock },
+          { id: 'starred', label: 'Starred', icon: Star },
+          { id: 'transfers', label: 'Transfers', icon: ArrowRightLeft },
+          { id: 'accounts', label: 'Accounts', icon: Cloud },
+        ].map((item) => (
+          <button
+            key={item.id}
+            onClick={() => {
+              setActiveDriveId(null);
+              setSection(item.id as typeof section);
+            }}
+            className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[10px] ${
+              section === item.id ? 'text-white' : 'text-zinc-500'
+            }`}
+          >
+            <item.icon className="h-4 w-4" />
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </nav>
     </div>
   );
 }

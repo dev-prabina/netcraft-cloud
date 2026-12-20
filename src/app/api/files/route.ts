@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { getClientIp, getSession } from '@/lib/auth';
+import { decryptSecret } from '@/lib/crypto';
 import { recordAudit } from '@/lib/audit';
 
 const createFolderSchema = z.object({
@@ -126,12 +127,85 @@ export async function POST(req: NextRequest) {
     accountId = def.id;
   }
 
+  const account = await prisma.storageAccount.findFirst({
+    where: { id: accountId, userId: session.id },
+  });
+  if (!account) {
+    return NextResponse.json({ error: 'Storage account not found' }, { status: 404 });
+  }
+
+  let providerFolderId: string | null = null;
+  if (account.provider === 'GOOGLE_DRIVE') {
+    const oauthConfig = JSON.parse(decryptSecret(account.encryptedConfig)) as {
+      accessToken: string;
+      refreshToken?: string;
+      expiresAt?: number;
+    };
+    let accessToken = oauthConfig.accessToken;
+    if (
+      oauthConfig.expiresAt &&
+      Date.now() > oauthConfig.expiresAt - 60_000 &&
+      oauthConfig.refreshToken &&
+      process.env.GOOGLE_CLIENT_ID &&
+      process.env.GOOGLE_CLIENT_SECRET
+    ) {
+      const refreshRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: process.env.GOOGLE_CLIENT_ID,
+          client_secret: process.env.GOOGLE_CLIENT_SECRET,
+          refresh_token: oauthConfig.refreshToken,
+          grant_type: 'refresh_token',
+        }),
+      });
+      if (refreshRes.ok) {
+        const refreshed = await refreshRes.json();
+        accessToken = refreshed.access_token;
+      }
+    }
+
+    let parentDriveId: string | undefined;
+    if (parsed.data.parentId) {
+      const parentFolder = await prisma.folder.findFirst({
+        where: { id: parsed.data.parentId, userId: session.id },
+        select: { providerFolderId: true },
+      });
+      if (parentFolder?.providerFolderId) {
+        parentDriveId = parentFolder.providerFolderId;
+      }
+    }
+
+    const driveRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: parsed.data.name.trim(),
+        mimeType: 'application/vnd.google-apps.folder',
+        ...(parentDriveId ? { parents: [parentDriveId] } : {}),
+      }),
+    });
+
+    if (!driveRes.ok) {
+      return NextResponse.json(
+        { error: `Google Drive folder creation failed (${driveRes.status})` },
+        { status: 400 }
+      );
+    }
+    const driveData = await driveRes.json();
+    providerFolderId = String(driveData.id);
+  }
+
   const folder = await prisma.folder.create({
     data: {
       userId: session.id,
       storageAccountId: accountId,
       parentId: parsed.data.parentId ?? null,
       name: parsed.data.name.trim(),
+      providerFolderId,
     },
     include: {
       storageAccount: { select: { id: true, name: true, provider: true } },
