@@ -55,20 +55,31 @@ export async function GET(
   const passThrough = new PassThrough();
   archive.pipe(passThrough);
 
-  // Stream files into archive asynchronously
+  // Stream files into archive with bounded parallel fetches (concurrency = 4)
   (async () => {
     try {
-      for (const entry of entries) {
-        const adapter = getProviderAdapter(
-          entry.file.storageAccount.provider as ProviderType,
-          entry.file.storageAccount.encryptedConfig
+      const CONCURRENCY = 4;
+      for (let i = 0; i < entries.length; i += CONCURRENCY) {
+        const batch = entries.slice(i, i + CONCURRENCY);
+        const streams = await Promise.all(
+          batch.map(async (entry) => {
+            const adapter = getProviderAdapter(
+              entry.file.storageAccount.provider as ProviderType,
+              entry.file.storageAccount.encryptedConfig
+            );
+            const { stream } = await adapter.getDownloadStream(
+              entry.file.providerFileId,
+              entry.file.resourceType
+            );
+            return {
+              name: entry.path,
+              nodeStream: Readable.fromWeb(stream as import('stream/web').ReadableStream),
+            };
+          })
         );
-        const { stream } = await adapter.getDownloadStream(
-          entry.file.providerFileId,
-          entry.file.resourceType
-        );
-        const nodeStream = Readable.fromWeb(stream as import('stream/web').ReadableStream);
-        archive.append(nodeStream, { name: entry.path });
+        for (const item of streams) {
+          archive.append(item.nodeStream, { name: item.name });
+        }
       }
       await archive.finalize();
     } catch (err) {

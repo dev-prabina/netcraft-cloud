@@ -373,7 +373,7 @@ export default function ExplorerPage() {
       }
 
       if (signData.directUpload && signData.provider === 'GOOGLE_DRIVE') {
-        const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MiB (multiple of 256 KiB as required by Google Drive)
+        const CHUNK_SIZE = 16 * 1024 * 1024; // 16 MiB (64 x 256 KiB, aligned for Google Drive)
         const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
         let finalDriveRes: Record<string, unknown> | null = null;
 
@@ -520,6 +520,26 @@ export default function ExplorerPage() {
     }
   }
 
+  async function runAdaptivePool(
+    entries: { id: string; file: File; targetFolderId?: string | null }[]
+  ) {
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    const concurrency = isMobile ? 2 : 6;
+    let index = 0;
+
+    async function worker() {
+      while (index < entries.length) {
+        const current = entries[index++];
+        await uploadSingleItem(current.id, current.file, current.targetFolderId);
+      }
+    }
+
+    const workers = Array.from({ length: Math.min(concurrency, entries.length) }, () => worker());
+    await Promise.all(workers);
+    loadFiles();
+    loadAccounts();
+  }
+
   async function handleUpload(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     const newItems = Array.from(fileList).map((file) => ({
@@ -535,9 +555,7 @@ export default function ExplorerPage() {
     setUploadQueue((q) => [...newItems, ...q]);
     setUploading(true);
     try {
-      for (const item of newItems) {
-        await uploadSingleItem(item.id, item.file);
-      }
+      await runAdaptivePool(newItems);
     } finally {
       setUploading(false);
     }
@@ -620,17 +638,7 @@ export default function ExplorerPage() {
       });
 
       setUploadQueue((q) => [...queueEntries, ...q]);
-
-      // Bounded concurrency = 3
-      const CONCURRENCY = 3;
-      for (let i = 0; i < queueEntries.length; i += CONCURRENCY) {
-        const batch = queueEntries.slice(i, i + CONCURRENCY);
-        await Promise.all(
-          batch.map((entry) => uploadSingleItem(entry.id, entry.file, entry.targetFolderId))
-        );
-      }
-      loadFiles();
-      loadAccounts();
+      await runAdaptivePool(queueEntries);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Folder upload failed');
     } finally {
@@ -695,15 +703,7 @@ export default function ExplorerPage() {
       }
 
       setUploadQueue((q) => [...queueEntries, ...q]);
-      const CONCURRENCY = 3;
-      for (let i = 0; i < queueEntries.length; i += CONCURRENCY) {
-        const batch = queueEntries.slice(i, i + CONCURRENCY);
-        await Promise.all(
-          batch.map((entry) => uploadSingleItem(entry.id, entry.file, entry.targetFolderId))
-        );
-      }
-      loadFiles();
-      loadAccounts();
+      await runAdaptivePool(queueEntries);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'ZIP extraction failed');
     } finally {
