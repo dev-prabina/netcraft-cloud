@@ -18,10 +18,12 @@ export async function GET(req: NextRequest) {
   }
 
   const accountName = req.nextUrl.searchParams.get('name')?.trim() || 'Google Drive';
+  const accountId = req.nextUrl.searchParams.get('accountId')?.trim() || undefined;
   const secret = new TextEncoder().encode(process.env.SESSION_SECRET);
   const state = await new SignJWT({
     userId: session.id,
     accountName,
+    ...(accountId ? { accountId } : {}),
   })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuedAt()
@@ -33,7 +35,7 @@ export async function GET(req: NextRequest) {
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: 'code',
-    scope: 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email',
+    scope: 'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/userinfo.email',
     access_type: 'offline',
     prompt: 'consent',
     state,

@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { getClientIp, getSession } from '@/lib/auth';
 import { getProviderAdapter, type ProviderType } from '@/lib/providers';
 import { recordAudit } from '@/lib/audit';
+import { syncGoogleDriveAccount } from '@/lib/google-drive-sync';
 
 export async function PATCH(
   req: NextRequest,
@@ -48,6 +49,9 @@ export async function PATCH(
         return NextResponse.json({ error: test.error || 'Connection failed' }, { status: 400 });
       }
       const quota = await adapter.getQuota();
+      if (account.provider === 'GOOGLE_DRIVE') {
+        await syncGoogleDriveAccount(account.id, session.id);
+      }
       const updated = await prisma.storageAccount.update({
         where: { id },
         data: {

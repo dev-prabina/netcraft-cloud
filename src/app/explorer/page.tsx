@@ -1294,11 +1294,23 @@ export default function ExplorerPage() {
                                   body: JSON.stringify({ action: 'SYNC' }),
                                 });
                                 loadAccounts();
+                                loadFiles();
                               }}
                               className="block w-full px-3 py-1.5 text-left text-zinc-300 hover:bg-zinc-800 hover:text-white"
                             >
-                              Refresh Storage Info
+                              Sync &amp; Refresh Storage
                             </button>
+                            {acc.provider === 'GOOGLE_DRIVE' && (
+                              <button
+                                onClick={() => {
+                                  setDriveMenuId(null);
+                                  window.location.href = `/api/oauth/google/start?accountId=${encodeURIComponent(acc.id)}&name=${encodeURIComponent(acc.name)}`;
+                                }}
+                                className="block w-full px-3 py-1.5 text-left text-sky-400 hover:bg-zinc-800"
+                              >
+                                Re-authorize Google Drive
+                              </button>
+                            )}
                             {acc.status === 'DISCONNECTED' && acc.provider === 'GOOGLE_DRIVE' ? (
                               <button
                                 onClick={() => {

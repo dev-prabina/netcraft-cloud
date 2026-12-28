@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { jwtVerify } from 'jose';
 import { prisma } from '@/lib/prisma';
-import { encryptSecret } from '@/lib/crypto';
+import { decryptSecret, encryptSecret } from '@/lib/crypto';
 import { getClientIp } from '@/lib/auth';
 import { recordAudit } from '@/lib/audit';
 import { GoogleDriveAdapter } from '@/lib/providers/google-drive';
+import { syncGoogleDriveAccount } from '@/lib/google-drive-sync';
 
 export async function GET(req: NextRequest) {
   const code = req.nextUrl.searchParams.get('code');
@@ -23,6 +24,7 @@ export async function GET(req: NextRequest) {
     const { payload } = await jwtVerify(state, secret);
     const userId = String(payload.userId);
     const accountName = String(payload.accountName || 'Google Drive');
+    const existingAccountId = payload.accountId ? String(payload.accountId) : null;
 
     const clientId = process.env.GOOGLE_CLIENT_ID;
     const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
@@ -63,23 +65,60 @@ export async function GET(req: NextRequest) {
 
     const adapter = new GoogleDriveAdapter(oauthConfig);
     const quota = await adapter.getQuota();
-    const existingCount = await prisma.storageAccount.count({ where: { userId } });
 
-    const account = await prisma.storageAccount.create({
-      data: {
-        userId,
-        provider: 'GOOGLE_DRIVE',
-        name: accountName,
-        accountIdentifier: email || quota.accountIdentifier || null,
-        isDefault: existingCount === 0,
-        status: 'CONNECTED',
-        encryptedConfig: encryptSecret(JSON.stringify(oauthConfig)),
-        quotaTotalBytes: quota.totalBytes !== null ? BigInt(quota.totalBytes) : null,
-        quotaUsedBytes: quota.usedBytes !== null ? BigInt(quota.usedBytes) : null,
-        quotaAvailableBytes: quota.availableBytes !== null ? BigInt(quota.availableBytes) : null,
-        lastSyncedAt: new Date(),
-      },
-    });
+    let account;
+    if (existingAccountId) {
+      const existing = await prisma.storageAccount.findFirst({
+        where: { id: existingAccountId, userId },
+      });
+      if (existing) {
+        if (!oauthConfig.refreshToken) {
+          try {
+            const prev = JSON.parse(decryptSecret(existing.encryptedConfig));
+            if (prev.refreshToken) oauthConfig.refreshToken = prev.refreshToken;
+          } catch {
+            // ignore
+          }
+        }
+        account = await prisma.storageAccount.update({
+          where: { id: existing.id },
+          data: {
+            status: 'CONNECTED',
+            lastError: null,
+            accountIdentifier: email || quota.accountIdentifier || existing.accountIdentifier,
+            encryptedConfig: encryptSecret(JSON.stringify(oauthConfig)),
+            quotaTotalBytes: quota.totalBytes !== null ? BigInt(quota.totalBytes) : null,
+            quotaUsedBytes: quota.usedBytes !== null ? BigInt(quota.usedBytes) : null,
+            quotaAvailableBytes:
+              quota.availableBytes !== null ? BigInt(quota.availableBytes) : null,
+            lastSyncedAt: new Date(),
+          },
+        });
+      }
+    }
+
+    if (!account) {
+      const existingCount = await prisma.storageAccount.count({ where: { userId } });
+      account = await prisma.storageAccount.create({
+        data: {
+          userId,
+          provider: 'GOOGLE_DRIVE',
+          name: accountName,
+          accountIdentifier: email || quota.accountIdentifier || null,
+          isDefault: existingCount === 0,
+          status: 'CONNECTED',
+          encryptedConfig: encryptSecret(JSON.stringify(oauthConfig)),
+          quotaTotalBytes: quota.totalBytes !== null ? BigInt(quota.totalBytes) : null,
+          quotaUsedBytes: quota.usedBytes !== null ? BigInt(quota.usedBytes) : null,
+          quotaAvailableBytes:
+            quota.availableBytes !== null ? BigInt(quota.availableBytes) : null,
+          lastSyncedAt: new Date(),
+        },
+      });
+    }
+
+    // Sync existing Google Drive files & folders into NetCraft Cloud
+    await syncGoogleDriveAccount(account.id, userId).catch(() => {});
 
     await recordAudit({
       userId,
