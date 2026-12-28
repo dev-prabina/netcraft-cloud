@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { getClientIp, getSession } from '@/lib/auth';
 import { getProviderAdapter, type ProviderType } from '@/lib/providers';
 import { recordAudit } from '@/lib/audit';
+import { getValidGoogleAccessToken } from '@/lib/google-drive-sync';
 
 export async function GET(
   req: NextRequest,
@@ -56,6 +57,26 @@ export async function GET(
         })
       )
       .catch(() => {});
+  }
+
+  if (file.storageAccount.provider === 'GOOGLE_DRIVE') {
+    const accessToken = await getValidGoogleAccessToken(file.storageAccountId);
+    const driveRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.providerFileId)}?alt=media`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!driveRes.ok || !driveRes.body) {
+      return NextResponse.json(
+        { error: `Google Drive download failed (${driveRes.status})` },
+        { status: driveRes.status || 502 }
+      );
+    }
+    const headers = new Headers();
+    headers.set('Content-Type', driveRes.headers.get('content-type') || file.mimeType || 'application/octet-stream');
+    headers.set('Content-Disposition', `attachment; filename="${encodeURIComponent(file.name)}"`);
+    const len = driveRes.headers.get('content-length');
+    if (len) headers.set('Content-Length', len);
+    return new NextResponse(driveRes.body, { status: 200, headers });
   }
 
   const adapter = getProviderAdapter(
