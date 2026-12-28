@@ -160,5 +160,25 @@ export async function syncGoogleDriveAccount(accountId: string, userId: string):
     data: { lastSyncedAt: new Date(), status: 'CONNECTED', lastError: null },
   });
 
+  // Remove local folders/files that were deleted directly in Google Drive
+  const activeFolderIds = new Set(driveFolders.map((f) => f.id));
+  const activeFileIds = new Set(driveFiles.map((f) => f.id));
+
+  await prisma.fileItem.deleteMany({
+    where: {
+      userId,
+      storageAccountId: accountId,
+      providerFileId: { notIn: Array.from(activeFileIds) },
+    },
+  });
+
+  await prisma.folder.deleteMany({
+    where: {
+      userId,
+      storageAccountId: accountId,
+      providerFolderId: { not: null, notIn: Array.from(activeFolderIds) },
+    },
+  });
+
   return syncedCount;
 }

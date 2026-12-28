@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { getClientIp, getSession } from '@/lib/auth';
 import { getProviderAdapter, type ProviderType } from '@/lib/providers';
 import { recordAudit } from '@/lib/audit';
+import { getValidGoogleAccessToken } from '@/lib/google-drive-sync';
 
 async function deleteFolderRecursive(userId: string, folderId: string) {
   const [files, subfolders] = await Promise.all([
@@ -46,9 +47,25 @@ export async function DELETE(
   const { id } = await context.params;
   const folder = await prisma.folder.findFirst({
     where: { id, userId: session.id },
+    include: { storageAccount: true },
   });
   if (!folder) {
     return NextResponse.json({ error: 'Folder not found' }, { status: 404 });
+  }
+
+  if (folder.storageAccount.provider === 'GOOGLE_DRIVE' && folder.providerFolderId) {
+    try {
+      const accessToken = await getValidGoogleAccessToken(folder.storageAccountId);
+      await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folder.providerFolderId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+    } catch {
+      // Continue local cleanup even if remote folder was already deleted
+    }
   }
 
   await deleteFolderRecursive(session.id, folder.id);
