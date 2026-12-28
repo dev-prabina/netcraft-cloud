@@ -34,21 +34,28 @@ export async function GET(
     return NextResponse.json({ error: 'File not found or access denied' }, { status: 404 });
   }
 
-  await prisma.fileItem.update({
-    where: { id: file.id },
-    data: { lastAccessedAt: new Date() },
-  });
+  // Update lastAccessedAt and audit log in background without blocking download start
+  prisma.fileItem
+    .update({
+      where: { id: file.id },
+      data: { lastAccessedAt: new Date() },
+    })
+    .catch(() => {});
 
   if (session) {
-    await recordAudit({
-      userId: session.id,
-      actorId: session.id,
-      action: 'FILE_DOWNLOADED',
-      targetType: 'FILE',
-      targetId: file.id,
-      details: { name: file.name },
-      ipAddress: await getClientIp(),
-    });
+    getClientIp()
+      .then((ip) =>
+        recordAudit({
+          userId: session.id,
+          actorId: session.id,
+          action: 'FILE_DOWNLOADED',
+          targetType: 'FILE',
+          targetId: file.id,
+          details: { name: file.name },
+          ipAddress: ip,
+        })
+      )
+      .catch(() => {});
   }
 
   const adapter = getProviderAdapter(
@@ -56,12 +63,8 @@ export async function GET(
     file.storageAccount.encryptedConfig
   );
 
-  // If direct URL is supported and requested (e.g., for large Cloudinary downloads)
-  if (
-    req.nextUrl.searchParams.get('direct') === '1' &&
-    adapter.capabilities.supportsDirectUrl &&
-    adapter.getDirectDownloadUrl
-  ) {
+  // Redirect directly to Cloudinary CDN when supported to avoid proxying through Render
+  if (adapter.capabilities.supportsDirectUrl && adapter.getDirectDownloadUrl) {
     const directUrl = adapter.getDirectDownloadUrl(file.providerFileId, file.resourceType);
     if (directUrl) {
       return NextResponse.redirect(directUrl);
